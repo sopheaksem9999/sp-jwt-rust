@@ -99,6 +99,8 @@ pub struct ContractEnv {
     pub user_password: Secret,
     /// The second seeded user (a login that asks for a second factor), when `CONTRACT_MFA=1`.
     pub mfa_user: Option<(String, Secret)>,
+    /// The first-factor OTP destination and its fixed test code, when `CONTRACT_OTP=1`.
+    pub otp: Option<(String, Secret)>,
 }
 
 impl ContractEnv {
@@ -115,6 +117,10 @@ impl ContractEnv {
             lines.push(format!("SP_CONTRACT_MFA_EMAIL={email}"));
             lines.push(format!("SP_CONTRACT_MFA_PASSWORD={}", password.expose()));
         }
+        if let Some((destination, code)) = &self.otp {
+            lines.push(format!("SP_CONTRACT_OTP_DESTINATION={destination}"));
+            lines.push(format!("SP_CONTRACT_OTP_CODE={}", code.expose()));
+        }
         lines
     }
 }
@@ -128,6 +134,7 @@ impl fmt::Debug for ContractEnv {
             .field("user_email", &self.user_email)
             .field("user_password", &"[redacted]")
             .field("mfa_user", &self.mfa_user.as_ref().map(|(e, _)| e))
+            .field("otp", &self.otp.as_ref().map(|(d, _)| d))
             .finish()
     }
 }
@@ -141,6 +148,8 @@ pub struct ContractDirectory {
     primary: Mutex<Option<String>>,
     /// The seeded user whose login asks for a second factor (`CONTRACT_MFA=1`).
     mfa: Mutex<Option<String>>,
+    /// Whether the first-factor OTP routes are on (`CONTRACT_OTP=1`).
+    otp: std::sync::atomic::AtomicBool,
 }
 
 #[derive(Clone)]
@@ -157,6 +166,7 @@ impl ContractDirectory {
             resolver: StaticSubjectResolver::new(),
             primary: Mutex::new(None),
             mfa: Mutex::new(None),
+            otp: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -198,6 +208,22 @@ impl ContractDirectory {
             Some(user) if known && equal => Some(user.id),
             _ => None,
         }
+    }
+
+    /// The id of the user with `email`, if any.
+    #[cfg(feature = "first-factor-otp")]
+    pub(super) fn id_of(&self, email: &str) -> Option<String> {
+        self.users.lock().ok()?.get(email).map(|u| u.id.clone())
+    }
+
+    /// Adds a user with an unguessable password (a passwordless sign-in created it). An address
+    /// that already exists keeps its user.
+    #[cfg(feature = "first-factor-otp")]
+    pub(super) fn add_random(&self, email: &str) -> String {
+        if let Some(id) = self.id_of(email) {
+            return id;
+        }
+        self.add(email, Secret::new(random_hex(32)))
     }
 
     pub(super) fn email_of(&self, id: &str) -> Option<String> {
@@ -410,6 +436,11 @@ pub fn contract_app_mfa(
         !flags.mfa,
         "CONTRACT_MFA=1 needs the `mfa` feature (cargo run --features testing,mfa ...)"
     );
+    #[cfg(not(feature = "first-factor-otp"))]
+    assert!(
+        !flags.first_factor_otp,
+        "CONTRACT_OTP=1 needs the `first-factor-otp` feature (cargo run --features testing,first-factor-otp ...)"
+    );
     let _ = (flags, resend_cooldown_secs);
     let transport = match transport {
         "cookie" => RefreshTransport::Cookie,
@@ -454,6 +485,25 @@ pub fn contract_app_mfa(
     if flags.mfa {
         provider = provider.with_otp_sender(capture.clone());
     }
+    #[cfg(feature = "first-factor-otp")]
+    if flags.first_factor_otp {
+        // The provider has one OTP sender slot shared by both modules: with the MFA routes on,
+        // their capturing sender serves first-factor requests too (test mode never delivers).
+        #[cfg(not(feature = "mfa"))]
+        let mfa_on = false;
+        #[cfg(feature = "mfa")]
+        let mfa_on = flags.mfa;
+        if !mfa_on {
+            provider = provider.with_otp_sender(Arc::new(super::contract_otp::NoDelivery));
+        }
+        provider = provider.with_first_factor_user_resolver(Arc::new(
+            super::contract_otp::DirectoryResolver(directory.clone()),
+        ));
+        directory.add_random(&super::contract_otp::destination());
+        directory
+            .otp
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
     let config_issuer = issuer.clone();
     let services_directory = directory.clone();
     bare_builder(provider)
@@ -463,6 +513,10 @@ pub fn contract_app_mfa(
             #[cfg(feature = "mfa")]
             if flags.mfa {
                 super::contract_mfa::configure(cfg, resend_cooldown_secs);
+            }
+            #[cfg(feature = "first-factor-otp")]
+            if flags.first_factor_otp {
+                super::contract_otp::configure(cfg);
             }
         })
         .with_services(move |app| {
@@ -542,6 +596,7 @@ pub async fn seed_contract_user(app: &Application) -> ContractEnv {
         user_email: email,
         user_password: user.password,
         mfa_user,
+        otp: flags_otp(directory.otp.load(std::sync::atomic::Ordering::SeqCst)),
     }
 }
 
@@ -631,4 +686,20 @@ pub fn refuse_production(app_env: Option<&str>) -> Result<(), String> {
         return Err("the contract harness refuses to run with APP_ENV=production".to_owned());
     }
     Ok(())
+}
+
+/// The OTP destination and fixed code the harness was started with (`CONTRACT_OTP=1`).
+#[cfg(feature = "first-factor-otp")]
+fn flags_otp(on: bool) -> Option<(String, Secret)> {
+    on.then(|| {
+        (
+            super::contract_otp::destination(),
+            Secret::new(super::contract_otp::code()),
+        )
+    })
+}
+
+#[cfg(not(feature = "first-factor-otp"))]
+fn flags_otp(_on: bool) -> Option<(String, Secret)> {
+    None
 }

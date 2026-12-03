@@ -2,11 +2,13 @@
 // Reads SP_CONTRACT_URL, SP_CONTRACT_USER_EMAIL and SP_CONTRACT_USER_PASSWORD; never prints a
 // token or code. Exits non-zero on the first failed expectation. When SP_CONTRACT_MFA_EMAIL and
 // SP_CONTRACT_MFA_PASSWORD are set (the harness runs with CONTRACT_MFA=1) it also drives the
-// OTP second factor.
+// OTP second factor, and the first-factor OTP sign-in when the harness runs with
+// CONTRACT_OTP=1 (SP_CONTRACT_OTP_DESTINATION and SP_CONTRACT_OTP_CODE).
 import 'dart:io';
 
 import 'package:dio/dio.dart';
 import 'package:sp_jwt_auth/mfa.dart';
+import 'package:sp_jwt_auth/otp.dart';
 import 'package:sp_jwt_auth/sp_jwt_auth.dart';
 
 void expect(bool ok, String what) {
@@ -62,10 +64,9 @@ Future<void> main() async {
 
   Future<int> refreshStatus(String refreshToken) async =>
       (await dio.postUri(
-            base.resolve('/auth/refresh'),
-            data: {'refresh_token': refreshToken},
-          ))
-          .statusCode ??
+        base.resolve('/auth/refresh'),
+        data: {'refresh_token': refreshToken},
+      )).statusCode ??
       0;
 
   // login
@@ -74,22 +75,32 @@ Future<void> main() async {
   final result = await auth.login(credentials);
   expect(result is AuthenticatedResult, 'login authenticates');
   final first = await store.read();
-  expect(first != null && first.accessToken.isNotEmpty, 'login stores an access token');
+  expect(
+    first != null && first.accessToken.isNotEmpty,
+    'login stores an access token',
+  );
   final firstRefresh = first!.refreshToken ?? '';
   expect(firstRefresh.isNotEmpty, 'login stores a refresh token');
 
   // refresh rotation
   final rotated = await auth.accessToken();
-  expect(rotated != null && rotated.isNotEmpty, 'refresh returns an access token');
+  expect(
+    rotated != null && rotated.isNotEmpty,
+    'refresh returns an access token',
+  );
   final second = await store.read();
   expect(second != null, 'refresh stores the session');
   expect(
-    (second!.refreshToken ?? '').isNotEmpty && second.refreshToken != firstRefresh,
+    (second!.refreshToken ?? '').isNotEmpty &&
+        second.refreshToken != firstRefresh,
     'refresh rotates the refresh token',
   );
 
   // reuse of the already-rotated token ends the session (the rotated one dies too)
-  expect(await refreshStatus(firstRefresh) == 401, 'reused refresh token is 401');
+  expect(
+    await refreshStatus(firstRefresh) == 401,
+    'reused refresh token is 401',
+  );
   expect(
     await refreshStatus(second.refreshToken!) == 401,
     'reuse detection revoked the session',
@@ -113,6 +124,37 @@ Future<void> main() async {
 
   stdout.writeln('OK login/refresh/reuse/logout');
 
+  // First-factor OTP sign-in (only against a harness started with CONTRACT_OTP=1)
+  final otpDestination =
+      Platform.environment['SP_CONTRACT_OTP_DESTINATION'] ?? '';
+  if (otpDestination.isEmpty) {
+    stdout.writeln('SKIP first-factor otp (no SP_CONTRACT_OTP_DESTINATION)');
+  } else {
+    final store4 = MemoryTokenStore();
+    final auth4 = client(store4);
+    // One module instance: it keeps the challenge id between request and verify.
+    final otp = OtpModule(auth4);
+    await otp.sendOtp(identifier: otpDestination);
+    var wrongOtpRejected = false;
+    try {
+      await otp.verifyOtp(identifier: otpDestination, code: '000000');
+    } on DioException catch (e) {
+      wrongOtpRejected = e.response?.statusCode == 401;
+    }
+    expect(wrongOtpRejected, 'a wrong first-factor code is 401');
+    final signedIn = await otp.verifyOtp(
+      identifier: otpDestination,
+      code: env('SP_CONTRACT_OTP_CODE'),
+    );
+    expect(signedIn is AuthenticatedResult, 'the test code signs in');
+    final session4 = await store4.read();
+    expect(
+      session4 != null && (session4.refreshToken ?? '').isNotEmpty,
+      'first-factor otp stores a session',
+    );
+    stdout.writeln('OK first-factor otp');
+  }
+
   // OTP second factor (only against a harness started with CONTRACT_MFA=1)
   final mfaEmail = Platform.environment['SP_CONTRACT_MFA_EMAIL'] ?? '';
   if (mfaEmail.isEmpty) {
@@ -125,7 +167,10 @@ Future<void> main() async {
     'email': mfaEmail,
     'password': env('SP_CONTRACT_MFA_PASSWORD'),
   });
-  expect(first3 is SecondFactorRequiredResult, 'mfa login asks for a second factor');
+  expect(
+    first3 is SecondFactorRequiredResult,
+    'mfa login asks for a second factor',
+  );
   expect(await store3.read() == null, 'no session before the second factor');
   final challengeId = (first3 as SecondFactorRequiredResult).challengeId;
   Future<String> lastCode() async {
@@ -142,7 +187,9 @@ Future<void> main() async {
     wrongRejected = e.response?.statusCode == 401;
   }
   expect(wrongRejected, 'a wrong code is 401');
-  final done = await MfaModule(auth3).verify(challengeId: challengeId, code: code);
+  final done = await MfaModule(
+    auth3,
+  ).verify(challengeId: challengeId, code: code);
   expect(done is AuthenticatedResult, 'the right code completes the login');
   final session3 = await store3.read();
   expect(

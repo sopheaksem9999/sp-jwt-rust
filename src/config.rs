@@ -216,6 +216,12 @@ impl AppEnv {
         self.name_is(&["production", "prod"])
     }
 
+    /// Fixed one-time test codes may run: only `local`, `testing`, `dev` or `development`
+    /// (an allow-list: `live`, `prd`, `staging`, a typo or an empty name all refuse).
+    pub fn allows_test_mode(&self) -> bool {
+        self.name_is(&["local", "testing", "dev", "development"])
+    }
+
     /// The in-memory store may run: `local`/`testing`, or `SP_JWT_ALLOW_MEMORY_STORE=true`.
     pub fn allows_memory_store(&self) -> bool {
         self.allow_memory_store || self.name_is(&["local", "testing"])

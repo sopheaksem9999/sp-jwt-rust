@@ -10,7 +10,8 @@ mod rotate;
 mod rows;
 
 pub(crate) use self::rows::ts;
-#[cfg(feature = "mfa")]
+#[cfg(any(feature = "mfa", feature = "first-factor-otp"))]
+#[allow(unused_imports)]
 pub(crate) use self::rows::{get, json_strings, opt_ts, read_ts, required_ts};
 
 use laravel::db::AnyConnection;
@@ -19,7 +20,7 @@ use uuid::Uuid;
 
 pub use dialect::Dialect;
 pub use rotate::RotateSql;
-#[cfg(feature = "mfa")]
+#[cfg(any(feature = "mfa", feature = "first-factor-otp"))]
 pub(crate) use rotate::recover;
 
 use self::rows::{

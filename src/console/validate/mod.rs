@@ -14,6 +14,8 @@ use crate::config::{AppEnv, SpJwtConfig, StoreKind};
 pub use crate::config::{ConfigIssue, Severity};
 
 mod core;
+#[cfg(feature = "first-factor-otp")]
+mod first_factor;
 mod hash_keys;
 mod keys;
 #[cfg(feature = "mfa")]
@@ -82,6 +84,8 @@ pub fn validation_report(ctx: &ValidationContext) -> ValidationReport {
     token_endpoints::check(ctx, &mut issues);
     #[cfg(feature = "mfa")]
     mfa::check(ctx, &mut issues);
+    #[cfg(feature = "first-factor-otp")]
+    first_factor::check(ctx, &mut issues);
     // One aggregation line per feature module is added here by the plan that owns it.
     let mut report = ValidationReport::default();
     for issue in issues {

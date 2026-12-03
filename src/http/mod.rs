@@ -2,6 +2,8 @@
 
 mod cookie;
 mod envelope;
+#[cfg(feature = "first-factor-otp")]
+mod first_factor;
 mod ip;
 mod router;
 mod token;
@@ -14,6 +16,8 @@ pub use envelope::{
     EnvelopeRegistry, ResponseEnvelope, ResponseEnvelopeMode, failure_body, token_payload,
     wrap_success,
 };
+#[cfg(feature = "first-factor-otp")]
+pub use first_factor::register_first_factor_routes;
 pub use ip::client_ip;
 #[cfg(feature = "jwks")]
 pub use jwks::register_jwks_route;

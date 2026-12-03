@@ -15,14 +15,22 @@ use crate::error::{SpJwtError, SpJwtResult};
 use crate::events::{EventSink, LaravelEventSink};
 use crate::guards::{AccessTokenAuthenticator, JwtGuard};
 use crate::http::{EnvelopeRegistry, ResponseEnvelope};
+#[cfg(feature = "first-factor-otp")]
+use crate::modules::first_factor::{
+    DefaultFirstFactorUserResolver, FirstFactorOtpBroker, FirstFactorOtpRatePolicy,
+    FirstFactorOtpStore, FirstFactorParts, FirstFactorUserResolver, FirstFactorUserSerializer,
+    MemoryFirstFactorOtpStore, SqlFirstFactorOtpStore, TestModePolicy,
+};
 #[cfg(feature = "mfa")]
 use crate::modules::mfa::{
     MemoryMfaStore, MemoryTotpStore, MfaChallengeBroker, MfaServices, MfaStore, OtpChallengeBroker,
     SqlMfaStore, SqlTotpStore, TotpFactorBroker, TotpStore, TotpStoreLookup,
 };
-#[cfg(feature = "mfa")]
+#[cfg(any(feature = "mfa", feature = "first-factor-otp"))]
 use crate::modules::otp::{OtpChannelSender, OtpDeliveryAwareSender, OtpSenders};
 use crate::security::{HashKeyRepository, SecretHasher};
+#[cfg(feature = "first-factor-otp")]
+use crate::security::{MemoryRateLimitStore, RateLimitStore};
 use crate::signing::{ConfigSigningKeyRepository, SigningKey, SigningKeyRepository};
 use crate::store::{MemoryTokenStore, SqlTokenStore, TokenStore};
 use crate::token::{JwtCodec, TokenService};
@@ -42,10 +50,18 @@ pub struct SpJwtRegistry {
     mfa_store: Option<Arc<dyn MfaStore>>,
     #[cfg(feature = "mfa")]
     totp_store: Option<Arc<dyn TotpStore>>,
-    #[cfg(feature = "mfa")]
+    #[cfg(any(feature = "mfa", feature = "first-factor-otp"))]
     otp_sender: Option<Arc<dyn OtpChannelSender>>,
-    #[cfg(feature = "mfa")]
+    #[cfg(any(feature = "mfa", feature = "first-factor-otp"))]
     otp_delivery_sender: Option<Arc<dyn OtpDeliveryAwareSender>>,
+    #[cfg(feature = "first-factor-otp")]
+    first_factor_store: Option<Arc<dyn FirstFactorOtpStore>>,
+    #[cfg(feature = "first-factor-otp")]
+    first_factor_resolver: Option<Arc<dyn FirstFactorUserResolver>>,
+    #[cfg(feature = "first-factor-otp")]
+    first_factor_serializer: Option<Arc<dyn FirstFactorUserSerializer>>,
+    #[cfg(feature = "first-factor-otp")]
+    rate_limit_store: Option<Arc<dyn RateLimitStore>>,
 }
 
 impl std::fmt::Debug for SpJwtRegistry {
@@ -75,6 +91,10 @@ pub struct SpJwtServices {
     /// The MFA brokers, when any part of `mfa` is switched on.
     #[cfg(feature = "mfa")]
     pub mfa: Option<Arc<MfaServices>>,
+    /// The first-factor OTP broker, when `first_factor_otp.enabled` and the module is fully
+    /// wired (a store, a user resolver and an OTP sender, or `test_mode` outside production).
+    #[cfg(feature = "first-factor-otp")]
+    pub first_factor: Option<Arc<FirstFactorOtpBroker>>,
 }
 
 impl std::fmt::Debug for SpJwtServices {
@@ -180,9 +200,10 @@ impl SpJwtRustServiceProvider {
         self
     }
 
-    /// Delivers one-time codes. A host that delivers out of band registers a no-op sender
-    /// explicitly: with `mfa.otp.enabled` and no sender the application refuses to boot.
-    #[cfg(feature = "mfa")]
+    /// Delivers one-time codes (MFA and first-factor). A host that delivers out of band registers
+    /// a no-op sender explicitly: with `mfa.otp.enabled` or `first_factor_otp.enabled` and no
+    /// sender the application refuses to boot.
+    #[cfg(any(feature = "mfa", feature = "first-factor-otp"))]
     #[must_use]
     pub fn with_otp_sender(mut self, sender: Arc<dyn OtpChannelSender>) -> Self {
         self.registry.otp_sender = Some(sender);
@@ -191,10 +212,52 @@ impl SpJwtRustServiceProvider {
 
     /// Like [`with_otp_sender`](Self::with_otp_sender) for a sender that reports delivery
     /// success (a failed delivery removes the code and fails the request with 502).
-    #[cfg(feature = "mfa")]
+    #[cfg(any(feature = "mfa", feature = "first-factor-otp"))]
     #[must_use]
     pub fn with_otp_delivery_sender(mut self, sender: Arc<dyn OtpDeliveryAwareSender>) -> Self {
         self.registry.otp_delivery_sender = Some(sender);
+        self
+    }
+
+    /// Where first-factor OTP codes are stored. Defaults to `MemoryFirstFactorOtpStore` when
+    /// `SP_JWT_STORE=memory`, `SqlFirstFactorOtpStore` with `database`.
+    #[cfg(feature = "first-factor-otp")]
+    #[must_use]
+    pub fn with_first_factor_otp_store(mut self, store: Arc<dyn FirstFactorOtpStore>) -> Self {
+        self.registry.first_factor_store = Some(store);
+        self
+    }
+
+    /// Finds or creates the user behind a proven destination. Without one the SQL
+    /// `DefaultFirstFactorUserResolver` is used when `first_factor_otp.user_model` (a table
+    /// name) is set.
+    #[cfg(feature = "first-factor-otp")]
+    #[must_use]
+    pub fn with_first_factor_user_resolver(
+        mut self,
+        resolver: Arc<dyn FirstFactorUserResolver>,
+    ) -> Self {
+        self.registry.first_factor_resolver = Some(resolver);
+        self
+    }
+
+    /// Shapes the `user` member of a non-raw `verify` response (default: `{ "id": .. }`).
+    #[cfg(feature = "first-factor-otp")]
+    #[must_use]
+    pub fn with_first_factor_user_serializer(
+        mut self,
+        serializer: Arc<dyn FirstFactorUserSerializer>,
+    ) -> Self {
+        self.registry.first_factor_serializer = Some(serializer);
+        self
+    }
+
+    /// The crate-wide rate-limit store (default: a bounded in-memory one, which is per process:
+    /// a deployment with several instances supplies a shared implementation).
+    #[cfg(feature = "first-factor-otp")]
+    #[must_use]
+    pub fn with_rate_limit_store(mut self, store: Arc<dyn RateLimitStore>) -> Self {
+        self.registry.rate_limit_store = Some(store);
         self
     }
 
@@ -277,6 +340,77 @@ impl SpJwtRustServiceProvider {
             otp,
             totp,
         }))
+    }
+}
+
+#[cfg(feature = "first-factor-otp")]
+impl SpJwtRustServiceProvider {
+    /// The first-factor OTP broker, when the module is enabled and fully wired. Anything missing
+    /// builds nothing (the routes are not mounted) and `sp-jwt:validate` / `boot()` name the
+    /// missing piece.
+    fn build_first_factor(
+        &self,
+        config: &SpJwtConfig,
+        env: &AppEnv,
+        hasher: &Arc<SecretHasher>,
+        clock: &Arc<dyn Clock>,
+        events: &Arc<dyn EventSink>,
+        tokens: &Arc<TokenService>,
+    ) -> Option<Arc<FirstFactorOtpBroker>> {
+        let cfg = &config.first_factor_otp;
+        if !cfg.enabled {
+            return None;
+        }
+        let store: Arc<dyn FirstFactorOtpStore> =
+            match (&self.registry.first_factor_store, config.store) {
+                (Some(store), _) => store.clone(),
+                (None, StoreKind::Memory) => Arc::new(MemoryFirstFactorOtpStore::default()),
+                (None, StoreKind::Database) => Arc::new(SqlFirstFactorOtpStore::new(None)),
+            };
+        let resolver: Arc<dyn FirstFactorUserResolver> = match &self.registry.first_factor_resolver
+        {
+            Some(resolver) => resolver.clone(),
+            None => Arc::new(
+                DefaultFirstFactorUserResolver::new(cfg, None)
+                    .ok()?
+                    .with_clock(clock.clone()),
+            ),
+        };
+        let rate_store: Arc<dyn RateLimitStore> = self
+            .registry
+            .rate_limit_store
+            .clone()
+            .unwrap_or_else(|| Arc::new(MemoryRateLimitStore::default()));
+        let policy = Arc::new(FirstFactorOtpRatePolicy::new(
+            rate_store,
+            hasher.clone(),
+            cfg.clone(),
+            clock.clone(),
+        ));
+        let testmode = TestModePolicy::new(cfg, env);
+        let senders = OtpSenders::new(
+            self.registry.otp_delivery_sender.clone(),
+            self.registry.otp_sender.clone(),
+        );
+        if senders.is_empty() && !testmode.active() {
+            return None;
+        }
+        let mut broker = FirstFactorOtpBroker::new(FirstFactorParts {
+            store,
+            policy,
+            hasher: hasher.clone(),
+            senders,
+            testmode,
+            resolver,
+            tokens: tokens.clone(),
+            clock: clock.clone(),
+            events: events.clone(),
+            cfg: cfg.clone(),
+        });
+        if let Some(serializer) = &self.registry.first_factor_serializer {
+            broker = broker.with_serializer(serializer.clone());
+        }
+        Some(Arc::new(broker))
     }
 }
 
@@ -383,9 +517,23 @@ impl ServiceProvider for SpJwtRustServiceProvider {
         }
         #[cfg(feature = "mfa")]
         let mut mfa_services: Option<Arc<MfaServices>> = None;
-        #[cfg(feature = "mfa")]
+        #[cfg(any(feature = "mfa", feature = "first-factor-otp"))]
         if self.registry.otp_sender.is_some() || self.registry.otp_delivery_sender.is_some() {
             bound.insert("otp_sender");
+        }
+        #[cfg(feature = "first-factor-otp")]
+        let mut first_factor: Option<Arc<FirstFactorOtpBroker>> = None;
+        #[cfg(feature = "first-factor-otp")]
+        {
+            if self.registry.first_factor_store.is_some() {
+                bound.insert("first_factor_store");
+            }
+            if self.registry.first_factor_resolver.is_some() {
+                bound.insert("first_factor_resolver");
+            }
+            if self.registry.rate_limit_store.is_some() {
+                bound.insert("rate_limit_store");
+            }
         }
         let token_service = HashKeyRepository::new(&config.hash_keys)
             .ok()
@@ -406,6 +554,8 @@ impl ServiceProvider for SpJwtRustServiceProvider {
                         app.instance_as(mfa.clone());
                     }
                 }
+                #[cfg(feature = "first-factor-otp")]
+                let (ff_hasher, ff_events) = (hasher.clone(), events.clone());
                 let mut service =
                     TokenService::new(codec, store.clone(), hasher, clock.clone(), events, &config)
                         .with_validators(self.registry.validators.clone());
@@ -414,6 +564,15 @@ impl ServiceProvider for SpJwtRustServiceProvider {
                 }
                 let service = Arc::new(service);
                 app.instance_as(service.clone());
+                #[cfg(feature = "first-factor-otp")]
+                {
+                    first_factor = self.build_first_factor(
+                        &config, &env, &ff_hasher, &clock, &ff_events, &service,
+                    );
+                    if let Some(broker) = &first_factor {
+                        app.instance_as(broker.clone());
+                    }
+                }
                 service
             });
         let authenticator: Option<Arc<dyn AccessTokenAuthenticator>> =
@@ -435,7 +594,17 @@ impl ServiceProvider for SpJwtRustServiceProvider {
             envelopes: self.registry.envelopes.clone(),
             #[cfg(feature = "mfa")]
             mfa: mfa_services,
+            #[cfg(feature = "first-factor-otp")]
+            first_factor,
         });
+
+        #[cfg(feature = "first-factor-otp")]
+        if let Some(broker) = services.first_factor.clone() {
+            let services = services.clone();
+            app.routing().routes(move |route| {
+                crate::http::register_first_factor_routes(route, services, broker);
+            });
+        }
 
         if let Some(tokens) = token_service {
             let services = services.clone();
