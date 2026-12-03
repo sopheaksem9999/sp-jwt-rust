@@ -110,6 +110,7 @@ pub struct AccountSql {
 impl AccountSql {
     pub fn render(d: Dialect) -> Self {
         let ph = |n| d.ph(n);
+        let exact = |n| d.exact(n);
         Self {
             insert_email: insert(d, EMAIL, &EMAIL_COLUMNS),
             select_email: select(EMAIL, &EMAIL_COLUMNS, &format!("id = {}", ph(1))),
@@ -126,8 +127,8 @@ impl AccountSql {
                  WHERE user_type = {} AND user_id = {} AND verified_at IS NULL",
                 ph(1),
                 ph(2),
-                ph(3),
-                ph(4)
+                exact(3),
+                exact(4)
             ),
             delete_email: format!("DELETE FROM {EMAIL} WHERE id = {}", ph(1)),
             insert_reset: insert(d, RESET, &RESET_COLUMNS),
@@ -156,8 +157,8 @@ impl AccountSql {
                  WHERE user_type = {} AND user_id = {} AND used_at IS NULL",
                 ph(1),
                 ph(2),
-                ph(3),
-                ph(4)
+                exact(3),
+                exact(4)
             ),
             select_reset_subject: format!(
                 "SELECT user_type, user_id FROM {RESET} WHERE id = {}",

@@ -924,6 +924,10 @@ fn account_statements_render_per_dialect_with_bound_placeholders() {
             Dialect::Postgres => format!("${n}"),
             _ => "?".to_owned(),
         };
+        let ex = |n: usize| match d {
+            Dialect::Mysql => "BINARY ?".to_owned(),
+            _ => ph(n),
+        };
         assert_eq!(
             s.consume_email,
             format!(
@@ -963,8 +967,8 @@ fn account_statements_render_per_dialect_with_bound_placeholders() {
                  WHERE user_type = {} AND user_id = {} AND used_at IS NULL",
                 ph(1),
                 ph(2),
-                ph(3),
-                ph(4)
+                ex(3),
+                ex(4)
             )
         );
         assert_eq!(
@@ -991,6 +995,10 @@ fn api_key_revoke_and_rotate_statements_carry_owner_predicates_when_owner_given(
             Dialect::Postgres => format!("${n}"),
             _ => "?".to_owned(),
         };
+        let ex = |n: usize| match d {
+            Dialect::Mysql => "BINARY ?".to_owned(),
+            _ => ph(n),
+        };
         assert_eq!(
             s.revoke,
             format!(
@@ -1009,8 +1017,8 @@ fn api_key_revoke_and_rotate_statements_carry_owner_predicates_when_owner_given(
                 ph(1),
                 ph(2),
                 ph(3),
-                ph(4),
-                ph(5)
+                ex(4),
+                ex(5)
             )
         );
         assert_eq!(
@@ -1034,8 +1042,8 @@ fn api_key_revoke_and_rotate_statements_carry_owner_predicates_when_owner_given(
                 ph(2),
                 ph(3),
                 ph(4),
-                ph(5),
-                ph(6)
+                ex(5),
+                ex(6)
             )
         );
         assert_eq!(
@@ -1045,8 +1053,8 @@ fn api_key_revoke_and_rotate_statements_carry_owner_predicates_when_owner_given(
                  WHERE owner_type = {} AND owner_id = {} AND revoked_at IS NULL",
                 ph(1),
                 ph(2),
-                ph(3),
-                ph(4)
+                ex(3),
+                ex(4)
             )
         );
         // the row-lock a revoke-by-owner starts with exists on PostgreSQL and MySQL only
@@ -1058,8 +1066,8 @@ fn api_key_revoke_and_rotate_statements_carry_owner_predicates_when_owner_given(
                     format!(
                         "SELECT id FROM sp_jwt_api_keys WHERE owner_type = {} AND owner_id = {} \
                          AND revoked_at IS NULL FOR UPDATE",
-                        ph(1),
-                        ph(2)
+                        ex(1),
+                        ex(2)
                     )
                     .as_str()
                 )
@@ -1068,9 +1076,133 @@ fn api_key_revoke_and_rotate_statements_carry_owner_predicates_when_owner_given(
     }
 }
 
+/// Review item: MySQL/MariaDB compare text case-insensitively by default, so every owner,
+/// subject and public-id predicate is a `BINARY` comparison there (exact match everywhere).
+#[test]
+fn mysql_owner_subject_and_public_id_predicates_compare_binary() {
+    let k = SqlApiKeyStore::render_sql(Dialect::Mysql);
+    for stmt in [&k.revoke_owned, &k.rotate_revoke_owned, &k.revoke_for_owner] {
+        assert!(stmt.contains("owner_type = BINARY ?"), "{stmt}");
+        assert!(stmt.contains("owner_id = BINARY ?"), "{stmt}");
+    }
+    let lock = k.lock_owner.as_deref().unwrap();
+    assert!(lock.contains("owner_type = BINARY ?") && lock.contains("owner_id = BINARY ?"));
+    assert!(k.select_by_public_id.contains("public_id = BINARY ?"));
+    assert!(k.public_id_exists.contains("public_id = BINARY ?"));
+    let a = SqlAccountTokenStore::render_sql(Dialect::Mysql);
+    for stmt in [&a.revoke_email_subject, &a.mark_subject_reset_used] {
+        assert!(stmt.contains("user_type = BINARY ?"), "{stmt}");
+        assert!(stmt.contains("user_id = BINARY ?"), "{stmt}");
+    }
+    // the other dialects compare exactly already and stay unchanged
+    for d in [Dialect::Postgres, Dialect::Sqlite] {
+        assert!(
+            !SqlApiKeyStore::render_sql(d)
+                .revoke_owned
+                .contains("BINARY")
+        );
+        assert!(
+            !SqlAccountTokenStore::render_sql(d)
+                .mark_subject_reset_used
+                .contains("BINARY")
+        );
+    }
+}
+
+/// Owner/subject matching is exact: "Acme" and "ACME" are not "acme" (live, any database).
+async fn exact_owner_scenarios() {
+    let store = SqlApiKeyStore::new(None);
+    store
+        .insert(key_row(2_000, "acme", "exactownerlow001"))
+        .await
+        .unwrap();
+    assert!(
+        !store
+            .revoke(id(2_000), Some(("tenant", "Acme")), NOW + 1)
+            .await
+            .unwrap()
+    );
+    assert!(
+        store
+            .find(id(2_000))
+            .await
+            .unwrap()
+            .unwrap()
+            .revoked_at
+            .is_none()
+    );
+    assert_eq!(
+        store
+            .rotate(
+                id(2_000),
+                Some(("tenant", "ACME")),
+                NOW + 1,
+                key_row(2_001, "ACME", "exactownerlow002")
+            )
+            .await
+            .unwrap(),
+        ApiKeyRotateOutcome::Unavailable
+    );
+    assert_eq!(
+        store
+            .revoke_for_owner("tenant", "ACME", NOW + 1)
+            .await
+            .unwrap(),
+        0
+    );
+    assert!(
+        store
+            .find(id(2_000))
+            .await
+            .unwrap()
+            .unwrap()
+            .revoked_at
+            .is_none()
+    );
+    assert_eq!(
+        store
+            .revoke_for_owner("tenant", "acme", NOW + 1)
+            .await
+            .unwrap(),
+        1
+    );
+
+    let accounts = SqlAccountTokenStore::new(None);
+    accounts
+        .insert_email(email_row(2_100, "acme", NOW, NOW + 3600))
+        .await
+        .unwrap();
+    accounts
+        .insert_reset(reset_row(2_101, "acme", NOW, NOW + 3600))
+        .await
+        .unwrap();
+    assert_eq!(
+        accounts
+            .revoke_email_for_subject("user", "ACME", NOW + 1)
+            .await
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        accounts
+            .revoke_reset_for_subject("user", "ACME", NOW + 1)
+            .await
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        accounts
+            .revoke_reset_for_subject("user", "acme", NOW + 1)
+            .await
+            .unwrap(),
+        1
+    );
+}
+
 // ---- live PostgreSQL / MySQL (ignored) ---------------------------------------------------
 
 async fn live_scenarios() {
+    exact_owner_scenarios().await;
     account_scenarios(&SqlAccountTokenStore::new(None)).await;
     key_store_scenarios(&SqlApiKeyStore::new(None)).await;
     let store = Arc::new(SqlApiKeyStore::new(None));

@@ -81,6 +81,7 @@ pub struct ApiKeySql {
 impl ApiKeySql {
     pub fn render(d: Dialect) -> Self {
         let ph = |n| d.ph(n);
+        let exact = |n| d.exact(n);
         let all: Vec<&str> = COLUMNS.iter().copied().chain(["updated_at"]).collect();
         let rotate = format!(
             "UPDATE {TABLE} SET revoked_at = {}, updated_at = {} \
@@ -103,7 +104,7 @@ impl ApiKeySql {
                 all.join(", "),
                 d.list(all.len())
             ),
-            select_by_public_id: select(&format!("public_id = {}", ph(1))),
+            select_by_public_id: select(&format!("public_id = {}", exact(1))),
             select_by_id: select(&format!("id = {}", ph(1))),
             touch: format!(
                 "UPDATE {TABLE} SET last_used_at = {}, updated_at = {} WHERE id = {}",
@@ -113,8 +114,8 @@ impl ApiKeySql {
             ),
             revoke_owned: format!(
                 "{revoke} AND owner_type = {} AND owner_id = {}",
-                ph(4),
-                ph(5)
+                exact(4),
+                exact(5)
             ),
             revoke,
             revoke_for_owner: format!(
@@ -122,24 +123,24 @@ impl ApiKeySql {
                  WHERE owner_type = {} AND owner_id = {} AND revoked_at IS NULL",
                 ph(1),
                 ph(2),
-                ph(3),
-                ph(4)
+                exact(3),
+                exact(4)
             ),
             lock_owner: matches!(d, Dialect::Postgres | Dialect::Mysql).then(|| {
                 format!(
                     "SELECT id FROM {TABLE} WHERE owner_type = {} AND owner_id = {} \
                      AND revoked_at IS NULL FOR UPDATE",
-                    ph(1),
-                    ph(2)
+                    exact(1),
+                    exact(2)
                 )
             }),
             rotate_revoke_owned: format!(
                 "{rotate} AND owner_type = {} AND owner_id = {}",
-                ph(5),
-                ph(6)
+                exact(5),
+                exact(6)
             ),
             rotate_revoke: rotate,
-            public_id_exists: format!("SELECT id FROM {TABLE} WHERE public_id = {}", ph(1)),
+            public_id_exists: format!("SELECT id FROM {TABLE} WHERE public_id = {}", exact(1)),
             undo_revoke: format!(
                 "UPDATE {TABLE} SET revoked_at = NULL, updated_at = {} WHERE id = {}",
                 ph(1),
