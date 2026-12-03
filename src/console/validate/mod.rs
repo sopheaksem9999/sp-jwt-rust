@@ -1,0 +1,84 @@
+//! `validation_report`: configuration checks shared by `sp-jwt:validate`, `boot()` and later
+//! tooling. Messages from `issues()` and the checks here name config keys only; no configured value is ever included (laravel-rust's own int/bool env parse errors can echo a value, so keep secrets out of those variables).
+//!
+//! Structure: `core.rs` holds the checks of this crate's foundation. A later module adds
+//! `<module>.rs` (mfa, first_factor, sessions, account, api_keys, devices, oauth, external)
+//! exposing `check(ctx, &mut Vec<ConfigIssue>)`, behind its Cargo feature, plus exactly one
+//! aggregation line in [`validation_report`]. It never edits another module's checks.
+
+use std::collections::BTreeSet;
+
+use serde_json::{Value, json};
+
+use crate::config::{AppEnv, SpJwtConfig, StoreKind};
+pub use crate::config::{ConfigIssue, Severity};
+
+mod core;
+
+/// Capabilities the provider has bound (`"token_store"`, `"otp_sender"`, ...), so checks can
+/// say a required collaborator is missing.
+#[derive(Debug, Clone, Default)]
+pub struct BoundServices(BTreeSet<String>);
+
+impl BoundServices {
+    pub fn insert(&mut self, name: impl Into<String>) {
+        self.0.insert(name.into());
+    }
+
+    pub fn contains(&self, name: &str) -> bool {
+        self.0.contains(name)
+    }
+}
+
+pub struct ValidationContext<'a> {
+    pub cfg: &'a SpJwtConfig,
+    pub env: &'a AppEnv,
+    pub store_kind: StoreKind,
+    pub bound: &'a BoundServices,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ValidationReport {
+    pub errors: Vec<ConfigIssue>,
+    pub warnings: Vec<ConfigIssue>,
+}
+
+fn issue_json(issue: &ConfigIssue) -> Value {
+    json!({
+        "key": issue.key,
+        "message": issue.message,
+        "severity": match issue.severity {
+            Severity::Error => "error",
+            Severity::Warning => "warning",
+        },
+    })
+}
+
+impl ValidationReport {
+    pub fn is_ok(&self) -> bool {
+        self.errors.is_empty()
+    }
+
+    /// `{"status":"ok"|"error","errors":[..],"warnings":[..]}`.
+    pub fn to_json(&self) -> Value {
+        json!({
+            "status": if self.is_ok() { "ok" } else { "error" },
+            "errors": self.errors.iter().map(issue_json).collect::<Vec<_>>(),
+            "warnings": self.warnings.iter().map(issue_json).collect::<Vec<_>>(),
+        })
+    }
+}
+
+pub fn validation_report(ctx: &ValidationContext) -> ValidationReport {
+    let mut issues = Vec::new();
+    core::check(ctx, &mut issues);
+    // One aggregation line per feature module is added here by the plan that owns it.
+    let mut report = ValidationReport::default();
+    for issue in issues {
+        match issue.severity {
+            Severity::Error => report.errors.push(issue),
+            Severity::Warning => report.warnings.push(issue),
+        }
+    }
+    report
+}
