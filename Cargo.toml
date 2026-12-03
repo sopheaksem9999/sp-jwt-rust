@@ -130,3 +130,7 @@ required-features = ["mfa"]
 [[test]]
 name = "ffotp_store"
 required-features = ["first-factor-otp"]
+
+[[test]]
+name = "ffotp_ratelimit"
+required-features = ["first-factor-otp"]

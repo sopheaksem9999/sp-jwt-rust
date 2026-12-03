@@ -1,10 +1,22 @@
 //! Shared rig of the SPAPI-43 first-factor OTP tests.
 #![allow(dead_code)]
 
+use std::sync::Arc;
+
 use sp_jwt_rust::modules::first_factor::{FirstFactorOtpRecord, FirstFactorOtpStore};
+use sp_jwt_rust::testing::test_config;
+use sp_jwt_rust::{HashKeyRepository, SecretHasher, SpAlgorithm};
 use uuid::Uuid;
 
 pub const NOW: i64 = 1_800_000_000;
+
+/// A hasher over the test hash key.
+pub fn hasher() -> Arc<SecretHasher> {
+    let cfg = test_config(SpAlgorithm::Rs256);
+    Arc::new(SecretHasher::new(Arc::new(
+        HashKeyRepository::new(&cfg.hash_keys).expect("test hash keys"),
+    )))
+}
 
 pub fn id(n: u128) -> Uuid {
     Uuid::from_u128(n)
