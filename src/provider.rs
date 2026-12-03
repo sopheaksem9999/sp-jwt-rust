@@ -6,20 +6,17 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use laravel::config::{Config, Env};
 use laravel::container::{Container, Registrar};
 use laravel::foundation::ServiceProvider;
-use uuid::Uuid;
 
 use crate::clock::{Clock, SystemClock};
 use crate::config::{AppEnv, SpJwtConfig, StoreKind};
 use crate::console::validate::{BoundServices, ValidationContext, validation_report};
 use crate::contracts::{SubjectResolver, TokenContextValidator};
-use crate::error::{BoxFuture, SpJwtError, SpJwtResult};
+use crate::error::{SpJwtError, SpJwtResult};
 use crate::events::{EventSink, LaravelEventSink};
 use crate::guards::{AccessTokenAuthenticator, JwtGuard};
 use crate::security::{HashKeyRepository, SecretHasher};
 use crate::signing::{ConfigSigningKeyRepository, SigningKey, SigningKeyRepository};
-use crate::store::{
-    AccessTokenRecord, IssuedRows, MemoryTokenStore, RefreshTokenRecord, RotateOutcome, TokenStore,
-};
+use crate::store::{MemoryTokenStore, SqlTokenStore, TokenStore};
 use crate::token::{JwtCodec, TokenService};
 
 /// What a host injects into the provider (builder methods on [`SpJwtRustServiceProvider`]).
@@ -80,7 +77,9 @@ impl SpJwtRustServiceProvider {
         Self::default()
     }
 
-    /// The persistent store (the SQL store of SPAPI-40, or a host's own).
+    /// The persistent store. Defaults to the SQL store over the application's database
+    /// connection when `SP_JWT_STORE=database` (the default), and to the in-memory store when
+    /// `memory`.
     #[must_use]
     pub fn with_token_store(mut self, store: Arc<dyn TokenStore>) -> Self {
         self.registry.token_store = Some(store);
@@ -153,58 +152,6 @@ fn is_bootstrap_invocation(args: &[OsString]) -> bool {
 #[derive(Debug, Default)]
 struct RegistrationClaim(AtomicBool);
 
-/// Stands in for the database store until a host (or SPAPI-40) supplies one; `boot()` refuses
-/// to start with it, so these errors only surface if boot was skipped.
-struct UnconfiguredStore;
-
-fn unconfigured<T: Send + 'static>() -> BoxFuture<'static, SpJwtResult<T>> {
-    Box::pin(async { Err(SpJwtError::Store("no token store is configured".into())) })
-}
-
-impl TokenStore for UnconfiguredStore {
-    fn insert_pair<'a>(&'a self, _rows: IssuedRows) -> BoxFuture<'a, SpJwtResult<()>> {
-        unconfigured()
-    }
-    fn find_access<'a>(
-        &'a self,
-        _id: Uuid,
-    ) -> BoxFuture<'a, SpJwtResult<Option<AccessTokenRecord>>> {
-        unconfigured()
-    }
-    fn find_refresh<'a>(
-        &'a self,
-        _id: Uuid,
-    ) -> BoxFuture<'a, SpJwtResult<Option<RefreshTokenRecord>>> {
-        unconfigured()
-    }
-    fn rotate<'a>(
-        &'a self,
-        _old_id: Uuid,
-        _now: i64,
-        _next: IssuedRows,
-    ) -> BoxFuture<'a, SpJwtResult<RotateOutcome>> {
-        unconfigured()
-    }
-    fn touch_last_used<'a>(&'a self, _id: Uuid, _now: i64) -> BoxFuture<'a, SpJwtResult<()>> {
-        unconfigured()
-    }
-    fn revoke_session<'a>(&'a self, _id: Uuid, _now: i64) -> BoxFuture<'a, SpJwtResult<u64>> {
-        unconfigured()
-    }
-    fn revoke_subject<'a>(
-        &'a self,
-        _t: &'a str,
-        _i: &'a str,
-        _e: Option<Uuid>,
-        _now: i64,
-    ) -> BoxFuture<'a, SpJwtResult<u64>> {
-        unconfigured()
-    }
-    fn revoke_access<'a>(&'a self, _id: Uuid, _now: i64) -> BoxFuture<'a, SpJwtResult<()>> {
-        unconfigured()
-    }
-}
-
 /// Stands in when the key configuration is invalid; `boot()` refuses to start in that case, so
 /// these errors only surface if boot was skipped (fail closed: nothing signs or verifies).
 struct UnavailableKeys(SpJwtError);
@@ -275,7 +222,10 @@ impl ServiceProvider for SpJwtRustServiceProvider {
                 bound.insert("token_store");
                 Arc::new(MemoryTokenStore::default())
             }
-            (None, StoreKind::Database) => Arc::new(UnconfiguredStore),
+            (None, StoreKind::Database) => {
+                bound.insert("token_store");
+                Arc::new(SqlTokenStore::new(None))
+            }
         };
         // The token service needs a usable hash key; with an invalid hash key configuration
         // nothing is bound (and `boot()` refuses to start, see `console::validate`).

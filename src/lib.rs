@@ -57,5 +57,6 @@ pub use token::{
 };
 
 pub use store::{
-    AccessTokenRecord, IssuedRows, MemoryTokenStore, RefreshTokenRecord, RotateOutcome, TokenStore,
+    AccessTokenRecord, Dialect, IssuedRows, MemoryTokenStore, RefreshTokenRecord, RotateOutcome,
+    SqlTokenStore, TokenStore,
 };

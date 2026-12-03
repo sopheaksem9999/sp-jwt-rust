@@ -1,0 +1,273 @@
+//! [`SqlTokenStore`]: the token store over `laravel::db` (PostgreSQL, MySQL/MariaDB, SQLite).
+//!
+//! Every value is bound; table and column names are constants. Timestamps are stored as UTC
+//! (`timestamp` columns; a PHP-written table matches when its `app.timezone` is UTC).
+//! Database errors become a fixed `SpJwtError::Store` text: never the SQL, a parameter or a
+//! driver message.
+
+mod dialect;
+mod rotate;
+mod rows;
+
+use laravel::db::AnyConnection;
+use laravel::db::sqlx::AssertSqlSafe;
+use uuid::Uuid;
+
+pub use dialect::Dialect;
+pub use rotate::RotateSql;
+
+use self::rows::{
+    ACCESS, REFRESH, access_from_row, bind_access, bind_refresh, insert_access, insert_refresh,
+    refresh_from_row, select_access, select_refresh, ts,
+};
+use super::{AccessTokenRecord, IssuedRows, RefreshTokenRecord, RotateOutcome, TokenStore};
+use crate::error::{BoxFuture, SpJwtError, SpJwtResult};
+
+/// Retries of a transaction cancelled by a deadlock, serialization failure or SQLite `BUSY`.
+const ATTEMPTS: u32 = 3;
+
+/// Token rows in `sp_jwt_access_tokens` / `sp_jwt_refresh_tokens`.
+#[derive(Debug, Clone)]
+pub struct SqlTokenStore {
+    connection: Option<String>,
+}
+
+impl SqlTokenStore {
+    /// `None` uses the application's default connection. Must be called from inside the
+    /// application (request, command or scope) when it runs queries.
+    pub fn new(connection: Option<&str>) -> Self {
+        Self {
+            connection: connection.map(str::to_owned),
+        }
+    }
+
+    /// The statements of one rotation, rendered for `dialect` (tests, diagnostics).
+    pub fn render_rotate_sql(dialect: Dialect) -> RotateSql {
+        RotateSql::render(dialect)
+    }
+
+    fn conn(&self) -> SpJwtResult<(AnyConnection, Dialect)> {
+        let connection = match &self.connection {
+            Some(name) => laravel::db::connection(name),
+            None => laravel::db::default_connection(),
+        }
+        .map_err(|_| SpJwtError::Store("the database connection is unavailable".into()))?;
+        let dialect = Dialect::from_driver(connection.driver());
+        Ok((connection, dialect))
+    }
+}
+
+fn query_error() -> SpJwtError {
+    SpJwtError::Store("token store query failed".into())
+}
+
+fn sql(text: String) -> AssertSqlSafe<String> {
+    AssertSqlSafe(text)
+}
+
+impl TokenStore for SqlTokenStore {
+    fn insert_pair<'a>(&'a self, rows: IssuedRows) -> BoxFuture<'a, SpJwtResult<()>> {
+        Box::pin(async move {
+            let (a, r) = (&rows.access, &rows.refresh);
+            if r.access_token_id != a.id
+                || r.session_id != a.session_id
+                || r.user_type != a.user_type
+                || r.user_id != a.user_id
+            {
+                return Err(SpJwtError::Store("inconsistent token rows".into()));
+            }
+            let (conn, d) = self.conn()?;
+            let (insert_a, insert_r) = (insert_access(d), insert_refresh(d));
+            let rows = &rows;
+            conn.transaction_with_attempts(ATTEMPTS, async |tx| {
+                bind_access(tx.query(sql(insert_a.clone())), &rows.access)?
+                    .statement()
+                    .await?;
+                bind_refresh(tx.query(sql(insert_r.clone())), &rows.refresh)?
+                    .statement()
+                    .await?;
+                Ok(())
+            })
+            .await
+            .map_err(|e| rotate::recover(&e))
+        })
+    }
+
+    fn find_access<'a>(
+        &'a self,
+        id: Uuid,
+    ) -> BoxFuture<'a, SpJwtResult<Option<AccessTokenRecord>>> {
+        Box::pin(async move {
+            let (conn, d) = self.conn()?;
+            let row = conn
+                .query(sql(select_access(&format!("id = {}", d.ph(1)))))
+                .bind(id)
+                .select_one()
+                .await
+                .map_err(|_| query_error())?;
+            row.as_ref().map(access_from_row).transpose()
+        })
+    }
+
+    fn find_refresh<'a>(
+        &'a self,
+        id: Uuid,
+    ) -> BoxFuture<'a, SpJwtResult<Option<RefreshTokenRecord>>> {
+        Box::pin(async move {
+            let (conn, d) = self.conn()?;
+            let row = conn
+                .query(sql(select_refresh(&format!("id = {}", d.ph(1)), false)))
+                .bind(id)
+                .select_one()
+                .await
+                .map_err(|_| query_error())?;
+            row.as_ref().map(refresh_from_row).transpose()
+        })
+    }
+
+    fn rotate<'a>(
+        &'a self,
+        old_id: Uuid,
+        now: i64,
+        next: IssuedRows,
+    ) -> BoxFuture<'a, SpJwtResult<RotateOutcome>> {
+        Box::pin(async move {
+            let (conn, d) = self.conn()?;
+            rotate::rotate(&conn, d, old_id, now, &next).await
+        })
+    }
+
+    fn touch_last_used<'a>(&'a self, access_id: Uuid, now: i64) -> BoxFuture<'a, SpJwtResult<()>> {
+        Box::pin(async move {
+            let (conn, d) = self.conn()?;
+            let at = ts(now)?;
+            conn.query(sql(format!(
+                "UPDATE {ACCESS} SET last_used_at = {}, updated_at = {} WHERE id = {}",
+                d.ph(1),
+                d.ph(2),
+                d.ph(3)
+            )))
+            .bind(at)
+            .bind(at)
+            .bind(access_id)
+            .update()
+            .await
+            .map(|_| ())
+            .map_err(|_| query_error())
+        })
+    }
+
+    fn revoke_session<'a>(&'a self, session_id: Uuid, now: i64) -> BoxFuture<'a, SpJwtResult<u64>> {
+        Box::pin(async move {
+            let (conn, d) = self.conn()?;
+            let at = ts(now)?;
+            let statements = [ACCESS, REFRESH].map(|table| {
+                format!(
+                    "UPDATE {table} SET revoked_at = {}, updated_at = {} \
+                     WHERE session_id = {} AND revoked_at IS NULL",
+                    d.ph(1),
+                    d.ph(2),
+                    d.ph(3)
+                )
+            });
+            let statements = &statements;
+            conn.transaction_with_attempts(ATTEMPTS, async |tx| {
+                let mut changed = 0;
+                for statement in statements {
+                    changed += tx
+                        .query(sql(statement.clone()))
+                        .bind(at)
+                        .bind(at)
+                        .bind(session_id)
+                        .update()
+                        .await?;
+                }
+                Ok(changed)
+            })
+            .await
+            .map_err(|e| rotate::recover(&e))
+        })
+    }
+
+    fn revoke_subject<'a>(
+        &'a self,
+        user_type: &'a str,
+        user_id: &'a str,
+        except_session: Option<Uuid>,
+        now: i64,
+    ) -> BoxFuture<'a, SpJwtResult<u64>> {
+        Box::pin(async move {
+            let (conn, d) = self.conn()?;
+            let at = ts(now)?;
+            let statements = [ACCESS, REFRESH].map(|table| {
+                let except = if except_session.is_some() {
+                    format!(" AND session_id <> {}", d.ph(5))
+                } else {
+                    String::new()
+                };
+                format!(
+                    "UPDATE {table} SET revoked_at = {}, updated_at = {} \
+                     WHERE user_type = {} AND user_id = {} AND revoked_at IS NULL{except}",
+                    d.ph(1),
+                    d.ph(2),
+                    d.ph(3),
+                    d.ph(4)
+                )
+            });
+            let statements = &statements;
+            conn.transaction_with_attempts(ATTEMPTS, async |tx| {
+                let mut changed = 0;
+                for statement in statements {
+                    let mut query = tx
+                        .query(sql(statement.clone()))
+                        .bind(at)
+                        .bind(at)
+                        .bind(user_type)
+                        .bind(user_id);
+                    if let Some(session) = except_session {
+                        query = query.bind(session);
+                    }
+                    changed += query.update().await?;
+                }
+                Ok(changed)
+            })
+            .await
+            .map_err(|e| rotate::recover(&e))
+        })
+    }
+
+    fn revoke_access<'a>(&'a self, access_id: Uuid, now: i64) -> BoxFuture<'a, SpJwtResult<()>> {
+        Box::pin(async move {
+            let (conn, d) = self.conn()?;
+            let at = ts(now)?;
+            let access = format!(
+                "UPDATE {ACCESS} SET revoked_at = {}, updated_at = {} \
+                 WHERE id = {} AND revoked_at IS NULL",
+                d.ph(1),
+                d.ph(2),
+                d.ph(3)
+            );
+            let refresh = format!(
+                "UPDATE {REFRESH} SET revoked_at = {}, updated_at = {} \
+                 WHERE access_token_id = {} AND revoked_at IS NULL",
+                d.ph(1),
+                d.ph(2),
+                d.ph(3)
+            );
+            let statements = &[access, refresh];
+            conn.transaction_with_attempts(ATTEMPTS, async |tx| {
+                for statement in statements {
+                    tx.query(sql(statement.clone()))
+                        .bind(at)
+                        .bind(at)
+                        .bind(access_id)
+                        .update()
+                        .await?;
+                }
+                Ok(())
+            })
+            .await
+            .map_err(|e| rotate::recover(&e))
+        })
+    }
+}

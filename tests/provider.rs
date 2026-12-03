@@ -244,15 +244,104 @@ fn database_store_without_host_store() -> ApplicationBuilder {
 }
 
 #[laravel::test]
-async fn database_store_without_a_host_store_fails_boot_with_a_clear_message() {
-    let err = database_store_without_host_store()
+async fn database_store_without_a_host_store_binds_the_sql_store_and_boots() {
+    let app = database_store_without_host_store().create();
+    app.boot().await.expect("the SQL store is the default");
+    let bound = app.resolve::<sp_jwt_rust::BoundServices>().await;
+    assert!(bound.contains("token_store"));
+    assert!(bound.contains("authenticator"));
+}
+
+#[laravel::test(app = create)]
+async fn provider_binds_a_token_service_hasher_and_hash_keys(app: Application) {
+    use sp_jwt_rust::{AccessTokenAuthenticator, HashKeyRepository, SecretHasher, TokenService};
+    let service = app.resolve::<TokenService>().await;
+    let hasher = app.resolve::<SecretHasher>().await;
+    let keys = app.resolve::<HashKeyRepository>().await;
+    assert_eq!(keys.active().id, "default");
+    assert!(hasher.hash("x").hash.len() == 64);
+    // the TokenService is what the request guard calls
+    let services = app.resolve::<SpJwtServices>().await;
+    let authenticator = services.authenticator.as_ref().expect("bound");
+    assert_eq!(
+        authenticator.authenticate("not-a-jwt").await,
+        Err(sp_jwt_rust::SpJwtError::Unauthenticated)
+    );
+    assert!(format!("{service:?}").contains("TokenService"));
+    let _: &dyn AccessTokenAuthenticator = &*service;
+}
+
+struct HostAuthenticator;
+
+impl sp_jwt_rust::AccessTokenAuthenticator for HostAuthenticator {
+    fn authenticate<'a>(
+        &'a self,
+        _bearer: &'a str,
+    ) -> sp_jwt_rust::BoxFuture<'a, sp_jwt_rust::SpJwtResult<sp_jwt_rust::JwtPrincipal>> {
+        Box::pin(async { Err(sp_jwt_rust::SpJwtError::Forbidden) })
+    }
+}
+
+#[laravel::test]
+async fn a_host_authenticator_wins_over_the_default_token_service() {
+    let app = test_builder(
+        SpJwtRustServiceProvider::new().with_authenticator(Arc::new(HostAuthenticator)),
+    )
+    .create();
+    let services = app.resolve::<SpJwtServices>().await;
+    assert_eq!(
+        services
+            .authenticator
+            .as_ref()
+            .expect("bound")
+            .authenticate("x")
+            .await,
+        Err(sp_jwt_rust::SpJwtError::Forbidden)
+    );
+}
+
+#[laravel::test]
+async fn an_invalid_hash_key_fails_boot_closed_naming_the_key_only() {
+    let err = test_builder(SpJwtRustServiceProvider::new())
+        .with_envs([("SP_JWT_REFRESH_HASH_KEY", "too-short-LEAKCHECK")])
         .create()
         .boot()
         .await
         .expect_err("boot must fail closed")
         .to_string();
-    assert!(err.contains("SpJwtRustServiceProvider"));
-    assert!(err.contains("store"));
+    assert!(err.contains("hash_keys.items.<active_id>.key"));
+    assert!(!err.contains("LEAKCHECK"));
+}
+
+#[test]
+fn an_invalid_hash_key_error_never_echoes_the_value() {
+    use sp_jwt_rust::{HashKeyRepository, Secret, SpHashKeyItemConfig};
+    let mut cfg = sp_jwt_rust::testing::test_config(sp_jwt_rust::SpAlgorithm::Rs256);
+    cfg.hash_keys.items.insert(
+        "default".into(),
+        SpHashKeyItemConfig {
+            state: "active".into(),
+            key: Some(Secret::new("too-short-LEAKCHECK")),
+        },
+    );
+    let err = HashKeyRepository::new(&cfg.hash_keys)
+        .unwrap_err()
+        .to_string();
+    assert!(!err.contains("LEAKCHECK"));
+}
+
+#[laravel::test]
+async fn token_events_go_to_the_configured_sink() {
+    use sp_jwt_rust::testing::TestSubject;
+    use sp_jwt_rust::{RecordingEventSink, SpJwtEvent, TokenContext, TokenService};
+    let sink = Arc::new(RecordingEventSink::new());
+    let app = test_builder(SpJwtRustServiceProvider::new().with_event_sink(sink.clone())).create();
+    let service = app.resolve::<TokenService>().await;
+    service
+        .issue_token_pair(&TestSubject::new("1"), TokenContext::new().unwrap())
+        .await
+        .unwrap();
+    assert!(matches!(sink.events()[0], SpJwtEvent::TokenIssued { .. }));
 }
 
 fn added_twice() -> Application {

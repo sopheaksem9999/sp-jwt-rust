@@ -4,9 +4,11 @@
 
 mod memory;
 mod records;
+pub mod sql;
 
 pub use memory::MemoryTokenStore;
 pub use records::{AccessTokenRecord, IssuedRows, RefreshTokenRecord, RotateOutcome};
+pub use sql::{Dialect, SqlTokenStore};
 
 use uuid::Uuid;
 
