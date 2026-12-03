@@ -7,6 +7,7 @@ mod policy;
 mod principal;
 mod records;
 mod service;
+mod sql;
 mod store;
 
 pub use key::{MAX_KEY_BYTES, ParsedKey};
@@ -15,4 +16,5 @@ pub use policy::{ip_allowed, resolve_expiry, validate_allowed_ips};
 pub use principal::ApiKeyPrincipal;
 pub use records::ApiKeyRecord;
 pub use service::{ApiKeyContext, ApiKeyPlaintextResult, ApiKeyService};
+pub use sql::{ApiKeySql, SqlApiKeyStore};
 pub use store::{ApiKeyInsertOutcome, ApiKeyRotateOutcome, ApiKeyStore};

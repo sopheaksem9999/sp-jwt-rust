@@ -13,6 +13,10 @@ use serde_json::{Value, json};
 use crate::config::{AppEnv, SpJwtConfig, StoreKind};
 pub use crate::config::{ConfigIssue, Severity};
 
+#[cfg(feature = "account")]
+mod account;
+#[cfg(feature = "api-keys")]
+mod api_keys;
 mod core;
 #[cfg(feature = "first-factor-otp")]
 mod first_factor;
@@ -90,6 +94,10 @@ pub fn validation_report(ctx: &ValidationContext) -> ValidationReport {
     first_factor::check(ctx, &mut issues);
     #[cfg(feature = "sessions")]
     sessions::check(ctx, &mut issues);
+    #[cfg(feature = "account")]
+    account::check(ctx, &mut issues);
+    #[cfg(feature = "api-keys")]
+    api_keys::check(ctx, &mut issues);
     // One aggregation line per feature module is added here by the plan that owns it.
     let mut report = ValidationReport::default();
     for issue in issues {

@@ -7,6 +7,7 @@ mod memory;
 mod records;
 mod reset;
 mod senders;
+mod sql;
 mod store;
 mod token;
 
@@ -17,5 +18,6 @@ pub use reset::{PasswordResetBroker, PasswordResetResult};
 pub use senders::{
     EmailVerificationDispatch, EmailVerificationSender, PasswordResetDispatch, PasswordResetSender,
 };
+pub use sql::{AccountSql, SqlAccountTokenStore};
 pub use store::AccountTokenStore;
 pub use token::{MAX_EMAIL_BYTES, MAX_TOKEN_BYTES, ParsedToken, mask_email};

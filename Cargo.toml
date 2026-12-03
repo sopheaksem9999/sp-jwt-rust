@@ -228,3 +228,11 @@ required-features = ["api-keys"]
 [[test]]
 name = "api_key_middleware"
 required-features = ["api-keys"]
+
+[[test]]
+name = "account_apikey_sql"
+required-features = ["account", "api-keys"]
+
+[[test]]
+name = "account_apikey_validate"
+required-features = ["account", "api-keys"]

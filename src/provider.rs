@@ -15,8 +15,13 @@ use crate::error::{SpJwtError, SpJwtResult};
 use crate::events::{EventSink, LaravelEventSink};
 use crate::guards::{AccessTokenAuthenticator, JwtGuard};
 use crate::http::{EnvelopeRegistry, NamedMiddleware, ResponseEnvelope};
+#[cfg(feature = "account")]
+use crate::modules::account::{
+    AccountTokenStore, EmailVerificationBroker, EmailVerificationSender, MemoryAccountTokenStore,
+    PasswordResetBroker, PasswordResetSender, SqlAccountTokenStore,
+};
 #[cfg(feature = "api-keys")]
-use crate::modules::api_keys::{ApiKeyService, ApiKeyStore, MemoryApiKeyStore};
+use crate::modules::api_keys::{ApiKeyService, ApiKeyStore, MemoryApiKeyStore, SqlApiKeyStore};
 #[cfg(feature = "first-factor-otp")]
 use crate::modules::first_factor::{
     DefaultFirstFactorUserResolver, FirstFactorOtpBroker, FirstFactorOtpRatePolicy,
@@ -73,6 +78,12 @@ pub struct SpJwtRegistry {
     rate_limit_store: Option<Arc<dyn RateLimitStore>>,
     #[cfg(feature = "api-keys")]
     api_key_store: Option<Arc<dyn ApiKeyStore>>,
+    #[cfg(feature = "account")]
+    account_store: Option<Arc<dyn AccountTokenStore>>,
+    #[cfg(feature = "account")]
+    email_sender: Option<Arc<dyn EmailVerificationSender>>,
+    #[cfg(feature = "account")]
+    reset_sender: Option<Arc<dyn PasswordResetSender>>,
 }
 
 impl std::fmt::Debug for SpJwtRegistry {
@@ -117,6 +128,13 @@ pub struct SpJwtServices {
     /// `with_api_key_store`, or the memory store for `SP_JWT_STORE=memory`).
     #[cfg(feature = "api-keys")]
     pub api_keys: Option<Arc<ApiKeyService>>,
+    /// The email-verification broker, when `email_verification.enabled`, a subject resolver is
+    /// registered and the hash keys are valid.
+    #[cfg(feature = "account")]
+    pub email_verification: Option<Arc<EmailVerificationBroker>>,
+    /// The password-reset broker, under the same conditions as `email_verification`.
+    #[cfg(feature = "account")]
+    pub password_reset: Option<Arc<PasswordResetBroker>>,
 }
 
 impl std::fmt::Debug for SpJwtServices {
@@ -308,8 +326,38 @@ impl SpJwtRustServiceProvider {
         self
     }
 
-    /// Where API keys are stored. Defaults to the in-memory store when `SP_JWT_STORE=memory`
-    /// (tests and local use only).
+    /// Where email-verification and password-reset tokens are stored. Defaults to the SQL store
+    /// when `SP_JWT_STORE=database` and to the in-memory store when `memory` (tests and local use
+    /// only).
+    #[cfg(feature = "account")]
+    #[must_use]
+    pub fn with_account_token_store(mut self, store: Arc<dyn AccountTokenStore>) -> Self {
+        self.registry.account_store = Some(store);
+        self
+    }
+
+    /// Delivers email-verification links. Without one the broker returns the dispatch (token
+    /// included) to the caller, which delivers it.
+    #[cfg(feature = "account")]
+    #[must_use]
+    pub fn with_email_verification_sender(
+        mut self,
+        sender: Arc<dyn EmailVerificationSender>,
+    ) -> Self {
+        self.registry.email_sender = Some(sender);
+        self
+    }
+
+    /// Delivers password-reset links; like [`with_email_verification_sender`](Self::with_email_verification_sender).
+    #[cfg(feature = "account")]
+    #[must_use]
+    pub fn with_password_reset_sender(mut self, sender: Arc<dyn PasswordResetSender>) -> Self {
+        self.registry.reset_sender = Some(sender);
+        self
+    }
+
+    /// Where API keys are stored. Defaults to the SQL store when `SP_JWT_STORE=database` and
+    /// to the in-memory store when `memory` (tests and local use only).
     #[cfg(feature = "api-keys")]
     #[must_use]
     pub fn with_api_key_store(mut self, store: Arc<dyn ApiKeyStore>) -> Self {
@@ -620,6 +668,14 @@ impl ServiceProvider for SpJwtRustServiceProvider {
         }
         #[cfg(feature = "api-keys")]
         let mut api_keys: Option<Arc<ApiKeyService>> = None;
+        #[cfg(feature = "account")]
+        let mut email_verification: Option<Arc<EmailVerificationBroker>> = None;
+        #[cfg(feature = "account")]
+        let mut password_reset: Option<Arc<PasswordResetBroker>> = None;
+        #[cfg(feature = "account")]
+        if self.registry.account_store.is_some() {
+            bound.insert("account_token_store");
+        }
         let events: Arc<dyn EventSink> = self
             .registry
             .event_sink
@@ -642,7 +698,10 @@ impl ServiceProvider for SpJwtRustServiceProvider {
                                 bound.insert("api_key_store");
                                 Some(Arc::new(MemoryApiKeyStore::new(10_000)))
                             }
-                            (None, StoreKind::Database) => None,
+                            (None, StoreKind::Database) => {
+                                bound.insert("api_key_store");
+                                Some(Arc::new(SqlApiKeyStore::new(None)))
+                            }
                         };
                     if let Some(api_store) = api_store {
                         let service = Arc::new(ApiKeyService::new(
@@ -655,6 +714,54 @@ impl ServiceProvider for SpJwtRustServiceProvider {
                         ));
                         app.instance_as(service.clone());
                         api_keys = Some(service);
+                    }
+                }
+                #[cfg(feature = "account")]
+                if config.email_verification.enabled || config.password_reset.enabled {
+                    let account_store: Arc<dyn AccountTokenStore> =
+                        match (&self.registry.account_store, config.store) {
+                            (Some(store), _) => store.clone(),
+                            (None, StoreKind::Memory) => {
+                                Arc::new(MemoryAccountTokenStore::new(10_000))
+                            }
+                            (None, StoreKind::Database) => {
+                                Arc::new(SqlAccountTokenStore::new(None))
+                            }
+                        };
+                    bound.insert("account_token_store");
+                    if let Some(resolver) = &self.registry.resolver {
+                        if config.email_verification.enabled {
+                            let mut broker = EmailVerificationBroker::new(
+                                account_store.clone(),
+                                hasher.clone(),
+                                resolver.clone(),
+                                clock.clone(),
+                                events.clone(),
+                                config.email_verification.clone(),
+                            );
+                            if let Some(sender) = &self.registry.email_sender {
+                                broker = broker.with_sender(sender.clone());
+                            }
+                            let broker = Arc::new(broker);
+                            app.instance_as(broker.clone());
+                            email_verification = Some(broker);
+                        }
+                        if config.password_reset.enabled {
+                            let mut broker = PasswordResetBroker::new(
+                                account_store.clone(),
+                                hasher.clone(),
+                                resolver.clone(),
+                                clock.clone(),
+                                events.clone(),
+                                config.password_reset.clone(),
+                            );
+                            if let Some(sender) = &self.registry.reset_sender {
+                                broker = broker.with_sender(sender.clone());
+                            }
+                            let broker = Arc::new(broker);
+                            app.instance_as(broker.clone());
+                            password_reset = Some(broker);
+                        }
                     }
                 }
                 #[cfg(feature = "mfa")]
@@ -737,6 +844,10 @@ impl ServiceProvider for SpJwtRustServiceProvider {
             first_factor,
             #[cfg(feature = "api-keys")]
             api_keys,
+            #[cfg(feature = "account")]
+            email_verification,
+            #[cfg(feature = "account")]
+            password_reset,
         });
 
         #[cfg(feature = "first-factor-otp")]
