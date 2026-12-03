@@ -65,17 +65,47 @@ impl EventSink for NullEventSink {
     fn dispatch(&self, _event: SpJwtEvent) {}
 }
 
+impl SpJwtEvent {
+    /// The variant name (what a warning may mention; never an id).
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::TokenIssued { .. } => "TokenIssued",
+            Self::TokenRefreshed { .. } => "TokenRefreshed",
+            Self::TokenRevoked { .. } => "TokenRevoked",
+            Self::RefreshTokenReuseDetected { .. } => "RefreshTokenReuseDetected",
+            Self::AllUserTokensRevoked { .. } => "AllUserTokensRevoked",
+            Self::SessionRevoked { .. } => "SessionRevoked",
+            Self::NewDeviceLogin { .. } => "NewDeviceLogin",
+        }
+    }
+}
+
 /// Dispatches through the Laravel event dispatcher (`laravel::event`), so the host listens with
-/// `Dispatcher::listen` on [`SpJwtEvent`]. Delivery is in the background; outside an
-/// application context (no request, command or scope) the event is dropped.
+/// `Dispatcher::listen` on [`SpJwtEvent`]. Delivery is in the background and only works inside an
+/// application scope (a request, a command or a scope). An event that cannot be delivered
+/// (no scope, or the dispatcher refused it) is never dropped silently: one fixed-text warning
+/// naming only the event is written to stderr, and authentication carries on.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct LaravelEventSink;
 
+impl LaravelEventSink {
+    fn deliver(event: SpJwtEvent, warn: &dyn Fn(&str)) {
+        let name = event.name();
+        if laravel::context::Context::current().is_none() {
+            warn(&format!(
+                "sp-jwt-rust: event {name} was not delivered: no application scope"
+            ));
+        } else if laravel::event::dispatch_background(event).is_err() {
+            warn(&format!(
+                "sp-jwt-rust: event {name} was not delivered: the dispatcher refused it"
+            ));
+        }
+    }
+}
+
 impl EventSink for LaravelEventSink {
     fn dispatch(&self, event: SpJwtEvent) {
-        if laravel::context::Context::current().is_some() {
-            let _ = laravel::event::dispatch_background(event);
-        }
+        Self::deliver(event, &|message| eprintln!("{message}"));
     }
 }
 
@@ -121,5 +151,33 @@ impl EventSink for RecordingEventSink {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .push(event);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+
+    use super::*;
+
+    #[test]
+    fn undeliverable_event_warns_with_fixed_text_naming_only_the_event() {
+        let seen = RefCell::new(Vec::new());
+        let id = Uuid::from_u128(0x1234_5678_9abc_def0);
+        let event = SpJwtEvent::RefreshTokenReuseDetected {
+            refresh_token_id: id,
+            session_id: id,
+            subject_type: "user".into(),
+            subject_id: "secret-subject-77".into(),
+        };
+        // outside any application scope
+        LaravelEventSink::deliver(event, &|m| seen.borrow_mut().push(m.to_owned()));
+        let seen = seen.into_inner();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(
+            seen[0],
+            "sp-jwt-rust: event RefreshTokenReuseDetected was not delivered: no application scope"
+        );
+        assert!(!seen[0].contains("secret-subject-77") && !seen[0].contains(&id.to_string()));
     }
 }
