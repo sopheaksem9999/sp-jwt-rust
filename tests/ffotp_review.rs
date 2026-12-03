@@ -117,3 +117,33 @@ fn test_mode_is_active_only_in_an_explicitly_non_production_environment() {
         assert!(!active(name), "{name}");
     }
 }
+
+// M6: control characters in the labels are a 422, not a storage error.
+#[tokio::test]
+async fn control_characters_in_purpose_and_requested_type_are_invalid_input() {
+    let r = rig();
+    for purpose in ["lo\0gin", "log\nin", "log\u{7f}in", "log\u{85}in"] {
+        assert!(matches!(
+            r.broker.request(FfRig::dest(), purpose, None, IP).await,
+            Err(SpJwtError::InvalidInput { field: "purpose" })
+        ));
+    }
+    for kind in ["a\0b", "a\nb", "a\tb"] {
+        assert!(matches!(
+            r.broker
+                .request(FfRig::dest(), "login", Some(kind), IP)
+                .await,
+            Err(SpJwtError::InvalidInput {
+                field: "requested_type"
+            })
+        ));
+    }
+    assert_eq!(r.sender.count(), 0);
+    assert!(
+        r.store
+            .latest_active(&r.dest_hash(&FfRig::dest()), "login", 0)
+            .await
+            .unwrap()
+            .is_none()
+    );
+}

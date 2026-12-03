@@ -129,6 +129,7 @@ impl FirstFactorOtpBroker {
         let allowed = &self.cfg.purposes;
         if purpose.trim().is_empty()
             || purpose.chars().count() > MAX_LABEL_CHARS
+            || purpose.chars().any(char::is_control)
             || (!allowed.is_empty() && !allowed.iter().any(|p| p == purpose))
         {
             return Err(invalid("purpose"));
@@ -136,6 +137,7 @@ impl FirstFactorOtpBroker {
         if let Some(kind) = requested_type {
             let allowed = &self.cfg.requested_types;
             if kind.chars().count() > MAX_LABEL_CHARS
+                || kind.chars().any(char::is_control)
                 || (!allowed.is_empty() && !allowed.iter().any(|t| t == kind))
             {
                 return Err(invalid("requested_type"));
