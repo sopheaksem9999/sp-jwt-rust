@@ -10,6 +10,7 @@ pub mod guards;
 pub mod http;
 pub mod provider;
 pub mod secret;
+pub mod security;
 pub mod signing;
 pub mod store;
 #[cfg(any(test, feature = "testing"))]
@@ -39,6 +40,7 @@ pub use guards::{AccessTokenAuthenticator, JwtGuard, bearer_token, jwt_request_g
 pub use http::register_jwks_route;
 pub use provider::{SpJwtRegistry, SpJwtRustServiceProvider, SpJwtServices};
 pub use secret::Secret;
+pub use security::{HashKey, HashKeyRepository, HashKeyState, HashedSecret, SecretHasher};
 #[cfg(feature = "jwks")]
 pub use signing::JwksFormatter;
 pub use signing::{
