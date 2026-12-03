@@ -206,7 +206,23 @@ pub async fn list_one_entry_per_session_sorted(
         .device("d5");
     put(t, &newest).await;
 
+    // two live pairs in one session (an issue into an existing session): one entry, the newer
+    let s6 = sid();
+    put(
+        t,
+        &Spec::new(&user, s6).created(NOW - 700).named("older-six"),
+    )
+    .await;
+    put(
+        t,
+        &Spec::new(&user, s6).created(NOW - 600).named("newer-six"),
+    )
+    .await;
     let list = s.active_sessions("user", &user, NOW, 500).await.unwrap();
+    let six: Vec<_> = list.iter().filter(|r| r.session_id == s6).collect();
+    assert_eq!(six.len(), 1, "one entry per session");
+    assert_eq!(six[0].device_name.as_deref(), Some("newer-six"));
+    let list: Vec<_> = list.into_iter().filter(|r| r.session_id != s6).collect();
     let order: Vec<Uuid> = list.iter().map(|r| r.session_id).collect();
     // last_used desc (none counts as 0) then created desc
     assert_eq!(order, vec![s1, s4, s5, s3, s2]);
@@ -393,6 +409,8 @@ pub async fn revoke_device_returns_ids_and_honours_except(
         &Spec::new(&user, sid()).of_type("service").device("phone"),
     )
     .await;
+    // another subject's rows under the same session id as p2 are not the caller's to revoke
+    let shared = put(t, &Spec::new(&other, p2).device("phone")).await;
 
     let first = s
         .revoke_device_sessions("user", &user, "phone", Some(p1), NOW)
@@ -421,6 +439,7 @@ pub async fn revoke_device_returns_ids_and_honours_except(
     );
     assert!(live_access(t, &rt).await && live_refresh(t, &rt).await);
     assert!(live_access(t, &ro).await && live_refresh(t, &ro).await);
+    assert!(live_access(t, &shared).await && live_refresh(t, &shared).await);
     assert!(live_access(t, &svc).await && live_refresh(t, &svc).await);
     // a foreign subject cannot reach the sessions of the device by naming it
     assert!(
@@ -471,7 +490,10 @@ pub async fn history_sees_revoked_and_expired_rows_for_that_subject_only(
     assert!(s.device_known("user", &user, "gone").await.unwrap());
     assert!(!s.device_known("user", &user, "theirs").await.unwrap());
     assert!(!s.device_known("service", &user, "old").await.unwrap());
-    assert!(!s.device_known("user", &user, "OLD").await.unwrap());
+    // MySQL's default collation compares text case-insensitively (same as the PHP package there).
+    if !CASE_INSENSITIVE_TEXT.load(std::sync::atomic::Ordering::SeqCst) {
+        assert!(!s.device_known("user", &user, "OLD").await.unwrap());
+    }
     assert!(
         s.ip_ua_known("user", &user, Some("203.0.113.1"), Some("UA-1"))
             .await
@@ -727,3 +749,8 @@ impl Rig {
             .is_ok()
     }
 }
+
+/// Set by the live MySQL test: its default collation matches text case-insensitively.
+#[allow(dead_code)]
+pub static CASE_INSENSITIVE_TEXT: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);

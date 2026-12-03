@@ -20,6 +20,8 @@ mod hash_keys;
 mod keys;
 #[cfg(feature = "mfa")]
 mod mfa;
+#[cfg(feature = "sessions")]
+mod sessions;
 mod token_endpoints;
 
 /// Capabilities the provider has bound (`"token_store"`, `"otp_sender"`, ...), so checks can
@@ -86,6 +88,8 @@ pub fn validation_report(ctx: &ValidationContext) -> ValidationReport {
     mfa::check(ctx, &mut issues);
     #[cfg(feature = "first-factor-otp")]
     first_factor::check(ctx, &mut issues);
+    #[cfg(feature = "sessions")]
+    sessions::check(ctx, &mut issues);
     // One aggregation line per feature module is added here by the plan that owns it.
     let mut report = ValidationReport::default();
     for issue in issues {

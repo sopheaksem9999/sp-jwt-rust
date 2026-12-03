@@ -183,3 +183,19 @@ required-features = ["sessions"]
 [[test]]
 name = "new_device_login"
 required-features = ["sessions"]
+
+[[test]]
+name = "session_sql"
+required-features = ["sessions"]
+
+[[test]]
+name = "session_validate"
+required-features = ["sessions"]
+
+[[test]]
+name = "session_sql_dialect_snapshots"
+required-features = ["sessions"]
+
+[[test]]
+name = "session_sql_live_databases"
+required-features = ["sessions"]

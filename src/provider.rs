@@ -552,6 +552,10 @@ impl ServiceProvider for SpJwtRustServiceProvider {
             }
             (None, StoreKind::Database) => {
                 bound.insert("token_store");
+                #[cfg(feature = "sessions")]
+                {
+                    default_sessions = Some(Arc::new(SqlTokenStore::new(None)));
+                }
                 Arc::new(SqlTokenStore::new(None))
             }
         };

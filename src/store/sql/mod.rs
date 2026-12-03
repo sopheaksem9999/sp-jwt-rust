@@ -8,6 +8,8 @@
 mod dialect;
 mod rotate;
 mod rows;
+#[cfg(feature = "sessions")]
+mod sessions;
 
 pub(crate) use self::rows::ts;
 #[cfg(any(feature = "mfa", feature = "first-factor-otp"))]
@@ -22,6 +24,8 @@ pub use dialect::Dialect;
 pub use rotate::RotateSql;
 #[cfg(any(feature = "mfa", feature = "first-factor-otp"))]
 pub(crate) use rotate::recover;
+#[cfg(feature = "sessions")]
+pub use sessions::SessionSql;
 
 use self::rows::{
     ACCESS, REFRESH, access_from_row, bind_access, bind_refresh, insert_access, insert_refresh,
@@ -46,6 +50,12 @@ impl SqlTokenStore {
         Self {
             connection: connection.map(str::to_owned),
         }
+    }
+
+    /// The statements of the session store, rendered for `dialect` (tests, diagnostics).
+    #[cfg(feature = "sessions")]
+    pub fn render_session_sql(dialect: Dialect, except_session: bool) -> SessionSql {
+        SessionSql::render(dialect, except_session)
     }
 
     /// The statements of one rotation, rendered for `dialect` (tests, diagnostics).

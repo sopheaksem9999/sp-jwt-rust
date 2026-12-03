@@ -497,14 +497,14 @@ fn unknown_middleware_app() -> Application {
         .create()
 }
 
-#[laravel::test(app = unknown_middleware_app)]
-async fn unknown_middleware_name_mounts_nothing(app: Application) {
-    let me = login(&app, "1", None).await;
-    assert_eq!(
-        get(&app, &me).await.status().as_u16(),
-        404,
-        "a route that cannot be guarded is not mounted"
-    );
+#[laravel::test]
+async fn unknown_middleware_name_refuses_to_boot() {
+    let err = unknown_middleware_app()
+        .boot()
+        .await
+        .expect_err("a route that cannot be guarded must not start")
+        .to_string();
+    assert!(err.contains("session_routes.middleware"), "{err}");
 }
 
 #[laravel::test(app = app)]
