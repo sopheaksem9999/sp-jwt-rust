@@ -155,11 +155,6 @@ impl OtpChallengeBroker {
             None => (0, 0),
         };
 
-        for id in self.store.supersede_open_otps(challenge.id, now).await? {
-            self.events
-                .dispatch(SpJwtEvent::OtpCodeExpired { otp_id: id });
-        }
-
         let code = generate_code(digits);
         let code_hash = self.hasher.hash(code.expose());
         let destination_hash = self.hasher.hash(&dest.normalized);
@@ -196,6 +191,14 @@ impl OtpChallengeBroker {
                 let _ = store.delete_otp(otp_id).await;
             })
             .await?;
+
+        // Only a delivered code retires the older ones: a failed send deletes the new row and
+        // leaves the previous code exactly as it was. Older means "before this row", so two
+        // resends racing each retire the other's earlier code but never each other's newest.
+        for id in self.store.supersede_older_otps(otp_id, now).await? {
+            self.events
+                .dispatch(SpJwtEvent::OtpCodeExpired { otp_id: id });
+        }
 
         self.events.dispatch(SpJwtEvent::OtpCodeCreated {
             otp_id,

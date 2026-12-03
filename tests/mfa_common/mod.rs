@@ -64,14 +64,29 @@ pub struct CountingMfaStore {
     pub inner: MemoryMfaStore,
     pub reserved: AtomicUsize,
     pub refused: AtomicUsize,
+    /// When set, every `latest_otp` waits here after reading, so racing issuers all see the
+    /// same previous code.
+    pub latest_gate: Mutex<Option<Arc<tokio::sync::Barrier>>>,
+    /// When set, every supersede call waits here after it ran, so racing issuers interleave
+    /// their supersede and insert steps.
+    pub supersede_gate: Mutex<Option<Arc<tokio::sync::Barrier>>>,
 }
 
 impl CountingMfaStore {
+    async fn pass_supersede_gate(&self) {
+        let gate = self.supersede_gate.lock().ok().and_then(|g| g.clone());
+        if let Some(gate) = gate {
+            gate.wait().await;
+        }
+    }
+
     pub fn new() -> Self {
         Self {
             inner: MemoryMfaStore::default(),
             reserved: AtomicUsize::new(0),
             refused: AtomicUsize::new(0),
+            latest_gate: Mutex::new(None),
+            supersede_gate: Mutex::new(None),
         }
     }
 }
@@ -102,14 +117,36 @@ impl MfaStore for CountingMfaStore {
         self.inner.find_otp(id)
     }
     fn latest_otp<'a>(&'a self, c: Uuid) -> BoxFuture<'a, SpJwtResult<Option<MfaOtpRecord>>> {
-        self.inner.latest_otp(c)
+        Box::pin(async move {
+            let found = self.inner.latest_otp(c).await;
+            let gate = self.latest_gate.lock().ok().and_then(|g| g.clone());
+            if let Some(gate) = gate {
+                gate.wait().await;
+            }
+            found
+        })
     }
     fn supersede_open_otps<'a>(
         &'a self,
         c: Uuid,
         now: i64,
     ) -> BoxFuture<'a, SpJwtResult<Vec<Uuid>>> {
-        self.inner.supersede_open_otps(c, now)
+        Box::pin(async move {
+            let ids = self.inner.supersede_open_otps(c, now).await;
+            self.pass_supersede_gate().await;
+            ids
+        })
+    }
+    fn supersede_older_otps<'a>(
+        &'a self,
+        keep: Uuid,
+        now: i64,
+    ) -> BoxFuture<'a, SpJwtResult<Vec<Uuid>>> {
+        Box::pin(async move {
+            let ids = self.inner.supersede_older_otps(keep, now).await;
+            self.pass_supersede_gate().await;
+            ids
+        })
     }
     fn reserve_otp_attempt<'a>(
         &'a self,
@@ -179,6 +216,13 @@ impl MfaStore for RacingMfaStore {
         now: i64,
     ) -> BoxFuture<'a, SpJwtResult<Vec<Uuid>>> {
         self.inner.supersede_open_otps(c, now)
+    }
+    fn supersede_older_otps<'a>(
+        &'a self,
+        keep: Uuid,
+        now: i64,
+    ) -> BoxFuture<'a, SpJwtResult<Vec<Uuid>>> {
+        self.inner.supersede_older_otps(keep, now)
     }
     fn reserve_otp_attempt<'a>(
         &'a self,
@@ -478,6 +522,58 @@ pub async fn mfa_store_contract(store: &dyn MfaStore) {
             .await
             .unwrap()
             .is_empty()
+    );
+
+    // supersede_older: only rows older than `keep` (resend_count, then created_at, then id),
+    // never `keep` itself or a newer row; verified and expired rows are not reported.
+    store
+        .insert_challenge(challenge_row(5, NOW + 600))
+        .await
+        .unwrap();
+    for (id, resend, created) in [
+        (30, 0, NOW),
+        (31, 1, NOW + 5),
+        (32, 1, NOW + 5),
+        (33, 2, NOW),
+    ] {
+        store
+            .insert_otp(otp_row(id, 5, resend, created, NOW + 300))
+            .await
+            .unwrap();
+    }
+    let open = async |id: u128| {
+        store
+            .find_otp(Uuid::from_u128(id))
+            .await
+            .unwrap()
+            .unwrap()
+            .expires_at
+            > NOW + 10
+    };
+    // Keeping 32 retires 30 (older resend_count) and never 33 (newer). 31 ties with 32 on
+    // (resend_count, created_at): whichever the store orders first is retired, never both.
+    let retired = store
+        .supersede_older_otps(Uuid::from_u128(32), NOW + 10)
+        .await
+        .unwrap();
+    assert!(retired.contains(&Uuid::from_u128(30)));
+    assert!(!retired.contains(&Uuid::from_u128(32)) && !retired.contains(&Uuid::from_u128(33)));
+    assert!(open(32).await && open(33).await && !open(30).await);
+    assert!(open(31).await != retired.contains(&Uuid::from_u128(31)));
+    // Keeping the newest retires everything else, and `keep` is never reported.
+    let retired = store
+        .supersede_older_otps(Uuid::from_u128(33), NOW + 10)
+        .await
+        .unwrap();
+    assert!(!retired.contains(&Uuid::from_u128(33)));
+    assert!(open(33).await && !open(31).await && !open(32).await);
+    assert!(
+        store
+            .supersede_older_otps(Uuid::from_u128(99), NOW + 10)
+            .await
+            .unwrap()
+            .is_empty(),
+        "unknown keep"
     );
 
     // reserve: counts up to max, refuses expired, verified and unknown rows.

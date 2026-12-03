@@ -558,6 +558,60 @@ async fn delivery_failure_deletes_row_does_not_arm_cooldown_and_returns_delivery
 }
 
 #[tokio::test]
+async fn a_failed_resend_delivery_leaves_the_previous_code_valid() {
+    let r = otp_rig();
+    let (id, first) = created(&r).await;
+    let first_row = r.store.latest_otp(uuid_of(&id)).await.unwrap().unwrap();
+    r.clock.advance(60);
+    r.sender.fail.store(true, Ordering::SeqCst);
+    let err = r
+        .otp
+        .resend_otp(&id, &first_row.id.to_string(), OtpRig::dest())
+        .await
+        .unwrap_err();
+    assert!(matches!(err, SpJwtError::DeliveryFailed { .. }), "{err:?}");
+    // Only the previous row is left, still open, and it is the one a verify consults.
+    let rows = r.store.inner.otps_of(uuid_of(&id));
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].id, first_row.id);
+    assert!(rows[0].expires_at > NOW + 60, "still unexpired");
+    assert_eq!(r.count_events("OtpCodeExpired"), 0);
+    r.sender.fail.store(false, Ordering::SeqCst);
+    r.otp.verify_otp(&id, &first).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_resends_leave_exactly_one_open_code() {
+    let r = otp_rig();
+    let (id, _) = created(&r).await;
+    let first_row = r.store.latest_otp(uuid_of(&id)).await.unwrap().unwrap();
+    r.clock.advance(60);
+    // Both resends read the same previous code before either writes.
+    *r.store.latest_gate.lock().unwrap() = Some(Arc::new(tokio::sync::Barrier::new(2)));
+    *r.store.supersede_gate.lock().unwrap() = Some(Arc::new(tokio::sync::Barrier::new(2)));
+    let prev = first_row.id.to_string();
+    let (a, b) = tokio::join!(
+        r.otp.resend_otp(&id, &prev, OtpRig::dest()),
+        r.otp.resend_otp(&id, &prev, OtpRig::dest())
+    );
+    *r.store.latest_gate.lock().unwrap() = None;
+    *r.store.supersede_gate.lock().unwrap() = None;
+    a.unwrap();
+    b.unwrap();
+    let now = NOW + 60;
+    let open: Vec<_> = r
+        .store
+        .inner
+        .otps_of(uuid_of(&id))
+        .into_iter()
+        .filter(|o| o.verified_at.is_none() && o.expires_at > now)
+        .collect();
+    assert_eq!(open.len(), 1, "{open:?}");
+    let newest = r.store.latest_otp(uuid_of(&id)).await.unwrap().unwrap();
+    assert_eq!(open[0].id, newest.id, "the open code is the newest one");
+}
+
+#[tokio::test]
 async fn otp_events_sequence_sent_created_verified_with_ids_only() {
     let r = otp_rig();
     let (id, code) = created(&r).await;

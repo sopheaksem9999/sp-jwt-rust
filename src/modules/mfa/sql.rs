@@ -489,6 +489,64 @@ impl MfaStore for SqlMfaStore {
         })
     }
 
+    fn supersede_older_otps<'a>(
+        &'a self,
+        keep: Uuid,
+        now: i64,
+    ) -> BoxFuture<'a, SpJwtResult<Vec<Uuid>>> {
+        Box::pin(async move {
+            let (conn, d) = connect(self.connection.as_deref())?;
+            let at = ts(now)?;
+            let kept = select(OTPS, &OTP_COLUMNS, &format!("id = {}", d.ph(1)));
+            let list = select(
+                OTPS,
+                &OTP_COLUMNS,
+                &format!(
+                    "challenge_id = {} AND verified_at IS NULL AND expires_at > {}",
+                    d.ph(1),
+                    d.ph(2)
+                ),
+            );
+            let update = MfaSql::render(d).supersede_otp;
+            let (kept, list, update) = (&kept, &list, &update);
+            conn.transaction_with_attempts(ATTEMPTS, async |tx| {
+                let Some(row) = tx.query(sql(kept.clone())).bind(keep).select_one().await? else {
+                    return Ok(Vec::new());
+                };
+                let kept = otp_from(&row).map_err(|_| query_error())?;
+                // The same order as `latest_otp`: resend_count, created_at, id.
+                let newest = (kept.resend_count, kept.created_at, kept.id);
+                let rows = tx
+                    .query(sql(list.clone()))
+                    .bind(kept.challenge_id)
+                    .bind(at)
+                    .select()
+                    .await?;
+                let mut changed = Vec::new();
+                for row in &rows {
+                    let o = otp_from(row).map_err(|_| query_error())?;
+                    if (o.resend_count, o.created_at, o.id) >= newest {
+                        continue;
+                    }
+                    let n = tx
+                        .query(sql(update.clone()))
+                        .bind(at)
+                        .bind(at)
+                        .bind(o.id)
+                        .bind(at)
+                        .update()
+                        .await?;
+                    if n == 1 {
+                        changed.push(o.id);
+                    }
+                }
+                Ok(changed)
+            })
+            .await
+            .map_err(|e| recover(&e))
+        })
+    }
+
     fn reserve_otp_attempt<'a>(
         &'a self,
         otp_id: Uuid,

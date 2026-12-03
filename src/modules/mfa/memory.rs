@@ -174,6 +174,35 @@ impl MfaStore for MemoryMfaStore {
         })
     }
 
+    fn supersede_older_otps<'a>(
+        &'a self,
+        keep: Uuid,
+        now: i64,
+    ) -> BoxFuture<'a, SpJwtResult<Vec<Uuid>>> {
+        Box::pin(async move {
+            let mut state = self.lock()?;
+            let Some((keep_seq, kept)) = state.otps.get(&keep) else {
+                return Ok(Vec::new());
+            };
+            let (challenge_id, newest) = (
+                kept.challenge_id,
+                (kept.resend_count, kept.created_at, *keep_seq),
+            );
+            let mut ids = Vec::new();
+            for (seq, o) in state.otps.values_mut() {
+                if o.challenge_id == challenge_id
+                    && o.verified_at.is_none()
+                    && o.expires_at > now
+                    && (o.resend_count, o.created_at, *seq) < newest
+                {
+                    o.expires_at = now;
+                    ids.push(o.id);
+                }
+            }
+            Ok(ids)
+        })
+    }
+
     fn reserve_otp_attempt<'a>(
         &'a self,
         otp_id: Uuid,

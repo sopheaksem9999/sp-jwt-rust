@@ -40,6 +40,17 @@ pub trait MfaStore: Send + Sync {
         now: i64,
     ) -> BoxFuture<'a, SpJwtResult<Vec<Uuid>>>;
 
+    /// Sets `expires_at = now` on every other unverified, unexpired row of `keep`'s challenge
+    /// that is older than `keep` (by `resend_count`, then `created_at`, then the store's
+    /// tie-break, the same order as [`MfaStore::latest_otp`]) and returns their ids. A row newer
+    /// than `keep` is never touched, so racing resends cannot expire each other's code: the
+    /// newest row always stays open.
+    fn supersede_older_otps<'a>(
+        &'a self,
+        keep: Uuid,
+        now: i64,
+    ) -> BoxFuture<'a, SpJwtResult<Vec<Uuid>>>;
+
     /// Reserve-then-compare: `attempts + 1` iff the row is unverified, unexpired and
     /// `attempts < max_attempts`; `Some(new count)` iff one row changed. Called before the
     /// code is compared, so no number of concurrent guesses can evaluate more than
