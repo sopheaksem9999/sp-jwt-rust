@@ -16,6 +16,8 @@ pub use crate::config::{ConfigIssue, Severity};
 mod core;
 mod hash_keys;
 mod keys;
+#[cfg(feature = "mfa")]
+mod mfa;
 mod token_endpoints;
 
 /// Capabilities the provider has bound (`"token_store"`, `"otp_sender"`, ...), so checks can
@@ -78,6 +80,8 @@ pub fn validation_report(ctx: &ValidationContext) -> ValidationReport {
     keys::check(ctx, &mut issues);
     hash_keys::check(ctx, &mut issues);
     token_endpoints::check(ctx, &mut issues);
+    #[cfg(feature = "mfa")]
+    mfa::check(ctx, &mut issues);
     // One aggregation line per feature module is added here by the plan that owns it.
     let mut report = ValidationReport::default();
     for issue in issues {

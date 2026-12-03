@@ -15,6 +15,13 @@ use crate::error::{SpJwtError, SpJwtResult};
 use crate::events::{EventSink, LaravelEventSink};
 use crate::guards::{AccessTokenAuthenticator, JwtGuard};
 use crate::http::{EnvelopeRegistry, ResponseEnvelope};
+#[cfg(feature = "mfa")]
+use crate::modules::mfa::{
+    MemoryMfaStore, MemoryTotpStore, MfaChallengeBroker, MfaServices, MfaStore, OtpChallengeBroker,
+    SqlMfaStore, SqlTotpStore, TotpFactorBroker, TotpStore, TotpStoreLookup,
+};
+#[cfg(feature = "mfa")]
+use crate::modules::otp::{OtpChannelSender, OtpDeliveryAwareSender, OtpSenders};
 use crate::security::{HashKeyRepository, SecretHasher};
 use crate::signing::{ConfigSigningKeyRepository, SigningKey, SigningKeyRepository};
 use crate::store::{MemoryTokenStore, SqlTokenStore, TokenStore};
@@ -31,6 +38,14 @@ pub struct SpJwtRegistry {
     event_sink: Option<Arc<dyn EventSink>>,
     envelopes: EnvelopeRegistry,
     invocation: Option<Vec<OsString>>,
+    #[cfg(feature = "mfa")]
+    mfa_store: Option<Arc<dyn MfaStore>>,
+    #[cfg(feature = "mfa")]
+    totp_store: Option<Arc<dyn TotpStore>>,
+    #[cfg(feature = "mfa")]
+    otp_sender: Option<Arc<dyn OtpChannelSender>>,
+    #[cfg(feature = "mfa")]
+    otp_delivery_sender: Option<Arc<dyn OtpDeliveryAwareSender>>,
 }
 
 impl std::fmt::Debug for SpJwtRegistry {
@@ -57,6 +72,9 @@ pub struct SpJwtServices {
     pub authenticator: Option<Arc<dyn AccessTokenAuthenticator>>,
     /// Host-registered response envelopes by name (`token_endpoints.response_envelope`).
     pub envelopes: EnvelopeRegistry,
+    /// The MFA brokers, when any part of `mfa` is switched on.
+    #[cfg(feature = "mfa")]
+    pub mfa: Option<Arc<MfaServices>>,
 }
 
 impl std::fmt::Debug for SpJwtServices {
@@ -145,6 +163,41 @@ impl SpJwtRustServiceProvider {
         self
     }
 
+    /// The MFA challenge and OTP store. Defaults to the SQL store when `SP_JWT_STORE=database`
+    /// and to the in-memory store when `memory`.
+    #[cfg(feature = "mfa")]
+    #[must_use]
+    pub fn with_mfa_store(mut self, store: Arc<dyn MfaStore>) -> Self {
+        self.registry.mfa_store = Some(store);
+        self
+    }
+
+    /// The TOTP factor and recovery-code store; defaults like [`with_mfa_store`](Self::with_mfa_store).
+    #[cfg(feature = "mfa")]
+    #[must_use]
+    pub fn with_totp_store(mut self, store: Arc<dyn TotpStore>) -> Self {
+        self.registry.totp_store = Some(store);
+        self
+    }
+
+    /// Delivers one-time codes. A host that delivers out of band registers a no-op sender
+    /// explicitly: with `mfa.otp.enabled` and no sender the application refuses to boot.
+    #[cfg(feature = "mfa")]
+    #[must_use]
+    pub fn with_otp_sender(mut self, sender: Arc<dyn OtpChannelSender>) -> Self {
+        self.registry.otp_sender = Some(sender);
+        self
+    }
+
+    /// Like [`with_otp_sender`](Self::with_otp_sender) for a sender that reports delivery
+    /// success (a failed delivery removes the code and fails the request with 502).
+    #[cfg(feature = "mfa")]
+    #[must_use]
+    pub fn with_otp_delivery_sender(mut self, sender: Arc<dyn OtpDeliveryAwareSender>) -> Self {
+        self.registry.otp_delivery_sender = Some(sender);
+        self
+    }
+
     /// The command line this process was started with (program name first). Defaults to
     /// `std::env::args_os()`. `sp-jwt:keys` and `sp-jwt:validate` skip the fail-closed boot
     /// check so they run on a fresh install; every other invocation still refuses to boot
@@ -154,6 +207,76 @@ impl SpJwtRustServiceProvider {
     pub fn with_invocation(mut self, args: Vec<OsString>) -> Self {
         self.registry.invocation = Some(args);
         self
+    }
+}
+
+#[cfg(feature = "mfa")]
+impl SpJwtRustServiceProvider {
+    /// The MFA brokers, when any part of `mfa` is switched on. Stores default by `SP_JWT_STORE`
+    /// (same rule as the token store).
+    fn build_mfa(
+        &self,
+        config: &SpJwtConfig,
+        hasher: &Arc<SecretHasher>,
+        clock: &Arc<dyn Clock>,
+        events: &Arc<dyn EventSink>,
+    ) -> Option<Arc<MfaServices>> {
+        let mfa = &config.mfa;
+        if !(mfa.enabled || mfa.otp.enabled || mfa.totp.enabled) {
+            return None;
+        }
+        let database = config.store == StoreKind::Database;
+        let mfa_store: Arc<dyn MfaStore> = match &self.registry.mfa_store {
+            Some(store) => store.clone(),
+            None if database => Arc::new(SqlMfaStore::new(None)),
+            None => Arc::new(MemoryMfaStore::default()),
+        };
+        let totp_store: Arc<dyn TotpStore> = match &self.registry.totp_store {
+            Some(store) => store.clone(),
+            None if database => Arc::new(SqlTotpStore::new(None)),
+            None => Arc::new(MemoryTotpStore::default()),
+        };
+        let mut challenges = MfaChallengeBroker::new(
+            mfa_store.clone(),
+            clock.clone(),
+            events.clone(),
+            mfa.clone(),
+        );
+        if mfa.totp.enabled {
+            challenges =
+                challenges.with_totp_lookup(Arc::new(TotpStoreLookup::new(totp_store.clone())));
+        }
+        let challenges = Arc::new(challenges);
+        let senders = OtpSenders::new(
+            self.registry.otp_delivery_sender.clone(),
+            self.registry.otp_sender.clone(),
+        );
+        let otp = (mfa.otp.enabled && !senders.is_empty()).then(|| {
+            Arc::new(OtpChallengeBroker::new(
+                challenges.clone(),
+                mfa_store,
+                hasher.clone(),
+                senders,
+                clock.clone(),
+                events.clone(),
+                mfa.otp.clone(),
+            ))
+        });
+        let totp = mfa.totp.enabled.then(|| {
+            Arc::new(TotpFactorBroker::new(
+                totp_store,
+                hasher.clone(),
+                challenges.clone(),
+                clock.clone(),
+                events.clone(),
+                mfa.totp.clone(),
+            ))
+        });
+        Some(Arc::new(MfaServices {
+            challenges,
+            otp,
+            totp,
+        }))
     }
 }
 
@@ -258,6 +381,12 @@ impl ServiceProvider for SpJwtRustServiceProvider {
         for name in self.registry.envelopes.names() {
             bound.insert(format!("response_envelope:{name}"));
         }
+        #[cfg(feature = "mfa")]
+        let mut mfa_services: Option<Arc<MfaServices>> = None;
+        #[cfg(feature = "mfa")]
+        if self.registry.otp_sender.is_some() || self.registry.otp_delivery_sender.is_some() {
+            bound.insert("otp_sender");
+        }
         let token_service = HashKeyRepository::new(&config.hash_keys)
             .ok()
             .map(Arc::new)
@@ -270,6 +399,13 @@ impl ServiceProvider for SpJwtRustServiceProvider {
                     .event_sink
                     .clone()
                     .unwrap_or_else(|| Arc::new(LaravelEventSink));
+                #[cfg(feature = "mfa")]
+                {
+                    mfa_services = self.build_mfa(&config, &hasher, &clock, &events);
+                    if let Some(mfa) = &mfa_services {
+                        app.instance_as(mfa.clone());
+                    }
+                }
                 let mut service =
                     TokenService::new(codec, store.clone(), hasher, clock.clone(), events, &config)
                         .with_validators(self.registry.validators.clone());
@@ -297,6 +433,8 @@ impl ServiceProvider for SpJwtRustServiceProvider {
             validators: self.registry.validators.clone(),
             authenticator,
             envelopes: self.registry.envelopes.clone(),
+            #[cfg(feature = "mfa")]
+            mfa: mfa_services,
         });
 
         if let Some(tokens) = token_service {

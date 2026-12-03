@@ -110,24 +110,24 @@ pub(crate) fn ts(seconds: i64) -> SpJwtResult<DateTime> {
         .map_err(|_| store_error())
 }
 
-fn opt_ts(seconds: Option<i64>) -> SpJwtResult<Option<DateTime>> {
+pub(crate) fn opt_ts(seconds: Option<i64>) -> SpJwtResult<Option<DateTime>> {
     seconds.map(ts).transpose()
 }
 
-fn read_ts(row: &AnyRow, column: &str) -> SpJwtResult<Option<i64>> {
+pub(crate) fn read_ts(row: &AnyRow, column: &str) -> SpJwtResult<Option<i64>> {
     let value: Option<Timestamp> = row.try_get(column).map_err(|_| store_error())?;
     Ok(value.map(|t| t.as_second()))
 }
 
-fn required_ts(row: &AnyRow, column: &str) -> SpJwtResult<i64> {
+pub(crate) fn required_ts(row: &AnyRow, column: &str) -> SpJwtResult<i64> {
     read_ts(row, column)?.ok_or_else(store_error)
 }
 
-fn get<T: laravel::db::Decode>(row: &AnyRow, column: &str) -> SpJwtResult<T> {
+pub(crate) fn get<T: laravel::db::Decode>(row: &AnyRow, column: &str) -> SpJwtResult<T> {
     row.try_get(column).map_err(|_| store_error())
 }
 
-fn json_map(row: &AnyRow, column: &str) -> SpJwtResult<Map<String, Json>> {
+pub(crate) fn json_map(row: &AnyRow, column: &str) -> SpJwtResult<Map<String, Json>> {
     match get::<Json>(row, column)? {
         Json::Object(map) => Ok(map),
         // PHP-written rows may hold a JSON null; read it as empty.
@@ -136,7 +136,7 @@ fn json_map(row: &AnyRow, column: &str) -> SpJwtResult<Map<String, Json>> {
     }
 }
 
-fn json_strings(row: &AnyRow, column: &str) -> SpJwtResult<Vec<String>> {
+pub(crate) fn json_strings(row: &AnyRow, column: &str) -> SpJwtResult<Vec<String>> {
     match get::<Json>(row, column)? {
         // PHP-written rows may hold a JSON null; read it as empty.
         Json::Null => Ok(Vec::new()),

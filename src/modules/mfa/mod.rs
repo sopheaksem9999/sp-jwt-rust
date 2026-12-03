@@ -8,6 +8,8 @@ mod memory_totp;
 mod otp;
 mod records;
 mod recovery;
+mod services;
+mod sql;
 mod store;
 mod totp;
 
@@ -17,5 +19,7 @@ pub use memory::MemoryMfaStore;
 pub use memory_totp::MemoryTotpStore;
 pub use otp::OtpChallengeBroker;
 pub use records::{MfaChallengeRecord, MfaOtpRecord, TotpFactorRecord, TotpRecoveryRecord};
+pub use services::MfaServices;
+pub use sql::{MfaSql, SqlMfaStore, SqlTotpStore, TotpSql};
 pub use store::{MfaStore, TotpReservation, TotpStore};
 pub use totp::{TotpEnrolment, TotpFactorBroker, TotpStoreLookup};

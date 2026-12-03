@@ -105,3 +105,19 @@ required-features = ["mfa"]
 [[test]]
 name = "totp_verify"
 required-features = ["mfa"]
+
+[[test]]
+name = "mfa_sql"
+required-features = ["mfa"]
+
+[[test]]
+name = "mfa_sql_dialect_snapshots"
+required-features = ["mfa"]
+
+[[test]]
+name = "mfa_sql_live_databases"
+required-features = ["mfa"]
+
+[[test]]
+name = "mfa_validate"
+required-features = ["mfa"]
