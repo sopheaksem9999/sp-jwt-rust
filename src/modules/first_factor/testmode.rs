@@ -7,9 +7,11 @@ use crate::modules::otp::OtpDestination;
 use crate::secret::Secret;
 
 /// The fail-closed `test_mode` policy. A fixed code is honoured only when `test_mode` is on
-/// **and** `APP_ENV` is not production; the environment is re-read on every call, so a policy
-/// built for production never yields a code, whatever the flag says. The code values are
-/// [`Secret`]s and never appear in `Debug`.
+/// **and** `APP_ENV` is on the explicit allow-list (`local`, `testing`, `dev`, `development`,
+/// see `AppEnv::allows_test_mode`): any other name, production or not, yields no code. The
+/// policy keeps the environment it was built with and checks it on every call; `validate` and
+/// `boot()` refuse `test_mode` outside the allow-list. The code values are [`Secret`]s and
+/// never appear in `Debug`.
 #[derive(Clone)]
 pub struct TestModePolicy {
     test_mode: bool,
@@ -66,9 +68,9 @@ impl TestModePolicy {
         }
     }
 
-    /// `test_mode && !production`.
+    /// `test_mode` in an allow-listed environment.
     pub fn active(&self) -> bool {
-        self.test_mode && !self.env.is_production()
+        self.test_mode && self.env.allows_test_mode()
     }
 
     /// The fixed code for `dest`: its `test_codes` entry (constant-time match on the normalized

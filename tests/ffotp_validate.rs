@@ -74,6 +74,15 @@ fn test_mode_in_production_is_an_error_and_outside_production_a_warning_naming_o
             .iter()
             .any(|e| e.key == "first_factor_otp.test_mode")
     );
+    for name in ["live", "prd", "staging", "", "prod-eu"] {
+        assert!(
+            report(&cfg, name, false, true)
+                .errors
+                .iter()
+                .any(|e| e.key == "first_factor_otp.test_mode"),
+            "{name}"
+        );
+    }
     let local = report(&cfg, "testing", false, true);
     assert!(
         local

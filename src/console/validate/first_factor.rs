@@ -14,10 +14,10 @@ pub(super) fn check(ctx: &ValidationContext, out: &mut Vec<ConfigIssue>) {
     let production = ctx.env.is_production();
     let test_mode_active = cfg.test_mode;
     if test_mode_active {
-        if production {
+        if !ctx.env.allows_test_mode() {
             out.push(ConfigIssue::error(
                 "first_factor_otp.test_mode",
-                "test mode accepts fixed codes and must never run in production",
+                "test mode accepts fixed codes and runs only with APP_ENV local, testing, dev or development",
             ));
         } else {
             out.push(ConfigIssue::warning(

@@ -85,3 +85,35 @@ async fn the_row_based_cooldown_holds_with_a_fresh_rate_limiter() {
         Err(SpJwtError::RateLimited { .. })
     ));
 }
+
+// test_mode is an allow-list on the environment name.
+#[test]
+fn test_mode_is_active_only_in_an_explicitly_non_production_environment() {
+    let mut cfg = ffotp_common::base_cfg();
+    cfg.test_mode = true;
+    cfg.test_code = Some(sp_jwt_rust::Secret::new("123456"));
+    let active = |name: &str| TestModePolicy::new(&cfg, &AppEnv::new(name, false)).active();
+    for name in [
+        "local",
+        "testing",
+        "dev",
+        "development",
+        " Local ",
+        "TESTING",
+    ] {
+        assert!(active(name), "{name}");
+    }
+    for name in [
+        "production",
+        "prod",
+        "live",
+        "prd",
+        "staging",
+        "prod-eu",
+        "",
+        "unknown",
+        "Production-1",
+    ] {
+        assert!(!active(name), "{name}");
+    }
+}
