@@ -101,3 +101,7 @@ required-features = ["mfa"]
 [[test]]
 name = "totp_enrol"
 required-features = ["mfa"]
+
+[[test]]
+name = "totp_verify"
+required-features = ["mfa"]

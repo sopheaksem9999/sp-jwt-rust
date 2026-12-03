@@ -32,10 +32,16 @@ pub(crate) fn normalize_recovery(code: &str) -> String {
 }
 
 /// Whether `normalized` can be a recovery code at all.
-#[expect(
-    dead_code,
-    reason = "used by the recovery-code paths of SPAPI-42 Task 5"
-)]
 pub(crate) fn is_recovery_shape(normalized: &str) -> bool {
     normalized.len() == RECOVERY_CHARS && normalized.bytes().all(|b| ALPHABET.contains(&b))
+}
+
+/// The normalized recovery code in `code`, or `None` when the input cannot be one (oversize,
+/// wrong length or alphabet).
+pub(crate) fn recovery_candidate(code: &str) -> Option<String> {
+    if code.len() > MAX_INPUT_BYTES {
+        return None;
+    }
+    let normalized = normalize_recovery(code);
+    is_recovery_shape(&normalized).then_some(normalized)
 }

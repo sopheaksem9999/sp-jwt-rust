@@ -7,14 +7,16 @@ use subtle::ConstantTimeEq;
 use totp_rs::{Algorithm, Secret as TotpSecret, TOTP};
 use uuid::Uuid;
 
-use super::recovery::{MAX_INPUT_BYTES, generate_recovery_code, normalize_recovery};
+use super::recovery::{
+    MAX_INPUT_BYTES, generate_recovery_code, normalize_recovery, recovery_candidate,
+};
 use super::{
     ConfirmedFactorLookup, MfaChallengeBroker, TotpFactorRecord, TotpRecoveryRecord,
     TotpReservation, TotpSecretCipher, TotpStore,
 };
 use crate::clock::Clock;
 use crate::config::SpMfaTotpConfig;
-use crate::contracts::JwtSubject;
+use crate::contracts::{JwtSubject, TokenContext};
 use crate::error::{BoxFuture, SpJwtError, SpJwtResult};
 use crate::events::{EventSink, SpJwtEvent};
 use crate::secret::Secret;
@@ -75,11 +77,7 @@ pub struct TotpFactorBroker {
     store: Arc<dyn TotpStore>,
     cipher: Result<TotpSecretCipher, SpJwtError>,
     hasher: Arc<SecretHasher>,
-    #[expect(
-        dead_code,
-        reason = "used by challenge verification in SPAPI-42 Task 5"
-    )]
-    pub(super) challenges: Arc<MfaChallengeBroker>,
+    challenges: Arc<MfaChallengeBroker>,
     clock: Arc<dyn Clock>,
     events: Arc<dyn EventSink>,
     cfg: SpMfaTotpConfig,
@@ -102,6 +100,14 @@ fn rawurlencode(text: &str) -> String {
         }
     }
     out
+}
+
+/// Which kind of proof a code may be.
+#[derive(Clone, Copy)]
+enum CodeKind {
+    Totp,
+    Recovery,
+    Either,
 }
 
 /// Largest accepted `mfa.totp.window`.
@@ -229,6 +235,7 @@ impl TotpFactorBroker {
         if let Ok(totp) = self.engine(DUMMY_SECRET.to_vec()) {
             let _ = self.match_step(&totp, "000000", self.clock.now_unix(), None);
         }
+        let _ = self.hasher.dummy_verify();
     }
 
     pub(super) fn event_for(
@@ -324,7 +331,7 @@ impl TotpFactorBroker {
             self.dummy_work();
             return Err(SpJwtError::Unauthenticated);
         };
-        self.consume(&factor, code, true).await?;
+        self.consume(&factor, code, CodeKind::Totp, true).await?;
         let codes = self.replace_recovery_codes(&factor).await?;
         self.event_for(&factor, |factor_id, subject_type, subject_id| {
             SpJwtEvent::TotpConfirmed {
@@ -375,23 +382,31 @@ impl TotpFactorBroker {
     /// Spends one code against `factor`, or fails with `Unauthenticated`.
     ///
     /// Reserve (one conditional write, before any comparison) -> decrypt -> compare every
-    /// candidate step -> commit the accepted step with a conditional write. The counter is
-    /// persisted before an error is returned, so the brute-force protection cannot be rolled
-    /// back. After `max_attempts` consecutive failures the factor locks for `lockout_minutes`.
-    pub(super) async fn consume(
+    /// candidate step -> commit the accepted step with a conditional write; for recovery codes,
+    /// compare against every open row and consume the match with a conditional write. The
+    /// counter is persisted before an error is returned, so the brute-force protection cannot
+    /// be rolled back. After `max_attempts` consecutive failures the factor locks.
+    async fn consume(
         &self,
         factor: &TotpFactorRecord,
         code: &str,
+        kind: CodeKind,
         confirming: bool,
     ) -> SpJwtResult<()> {
         let digits = self.digits()?;
         let max = self.max_attempts()?;
         let lockout = self.lockout_secs()?;
-        let Some(candidate) = normalize_totp(code, digits) else {
+        let totp_code = matches!(kind, CodeKind::Totp | CodeKind::Either)
+            .then(|| normalize_totp(code, digits))
+            .flatten();
+        let recovery = matches!(kind, CodeKind::Recovery | CodeKind::Either)
+            .then(|| recovery_candidate(code))
+            .flatten();
+        if totp_code.is_none() && recovery.is_none() {
             // Malformed input can never match: no attempt is spent (it cannot help a guesser).
             self.dummy_work();
             return Err(SpJwtError::Unauthenticated);
-        };
+        }
         let now = self.clock.now_unix();
         let count = match self.store.reserve_attempt(factor.id, now, max).await? {
             TotpReservation::Locked => {
@@ -400,21 +415,141 @@ impl TotpFactorBroker {
             }
             TotpReservation::Reserved { count } => count,
         };
-        let secret = self.cipher()?.decrypt(&factor.secret_encrypted)?;
-        let bytes = TotpSecret::Encoded(secret.expose().to_owned())
-            .to_bytes()
-            .map_err(|_| SpJwtError::Crypto("totp secret is invalid".into()))?;
-        let totp = self.engine(bytes)?;
-        let matched = self.match_step(&totp, &candidate, now, factor.last_used_step)?;
-        let accepted = match matched {
-            Some(step) if confirming => self.store.confirm_factor(factor.id, step, now).await?,
-            Some(step) => self.store.accept_step(factor.id, step).await?,
-            None => false,
-        };
-        if accepted {
-            return Ok(());
+        if let Some(candidate) = totp_code {
+            let secret = self.cipher()?.decrypt(&factor.secret_encrypted)?;
+            let bytes = TotpSecret::Encoded(secret.expose().to_owned())
+                .to_bytes()
+                .map_err(|_| SpJwtError::Crypto("totp secret is invalid".into()))?;
+            let totp = self.engine(bytes)?;
+            let matched = self.match_step(&totp, &candidate, now, factor.last_used_step)?;
+            let accepted = match matched {
+                Some(step) if confirming => self.store.confirm_factor(factor.id, step, now).await?,
+                Some(step) => self.store.accept_step(factor.id, step).await?,
+                None => false,
+            };
+            if accepted {
+                return Ok(());
+            }
+        }
+        if let Some(normalized) = recovery {
+            let rows = self.store.open_recovery_codes(factor.id).await?;
+            let mut matched = None;
+            // Every open row is compared (no early exit).
+            for row in &rows {
+                if self
+                    .hasher
+                    .verify(&normalized, &row.code_hash, row.hash_key_id.as_deref())
+                {
+                    matched = Some(row.id);
+                }
+            }
+            if let Some(id) = matched
+                && self.store.consume_recovery_code(id, now).await?
+            {
+                self.store.reset_failures(factor.id).await?;
+                self.event_for(factor, |factor_id, subject_type, subject_id| {
+                    SpJwtEvent::TotpRecoveryCodeUsed {
+                        factor_id,
+                        subject_type,
+                        subject_id,
+                    }
+                });
+                return Ok(());
+            }
         }
         self.record_failure(factor, count, max, now, lockout).await
+    }
+
+    async fn confirmed_factor_of(
+        &self,
+        user_type: &str,
+        user_id: &str,
+    ) -> SpJwtResult<TotpFactorRecord> {
+        match self
+            .store
+            .find_factor(user_type, user_id)
+            .await?
+            .filter(|f| f.confirmed_at.is_some())
+        {
+            Some(factor) => Ok(factor),
+            None => {
+                self.dummy_work();
+                Err(SpJwtError::Unauthenticated)
+            }
+        }
+    }
+
+    async fn verify_challenge(
+        &self,
+        challenge_id: &str,
+        code: &str,
+        kind: CodeKind,
+    ) -> SpJwtResult<TokenContext> {
+        self.assert_enabled()?;
+        let challenge = match self.challenges.resolve(challenge_id).await {
+            Ok(challenge) => challenge,
+            Err(SpJwtError::Unauthenticated) => {
+                self.dummy_work();
+                return Err(SpJwtError::Unauthenticated);
+            }
+            Err(other) => return Err(other),
+        };
+        let factor = self
+            .confirmed_factor_of(&challenge.user_type, &challenge.user_id)
+            .await?;
+        self.consume(&factor, code, kind, false).await?;
+        self.challenges.complete(challenge_id).await
+    }
+
+    /// Second step of a login with an authenticator code. The challenge's user's factor is the
+    /// only one consulted.
+    pub async fn verify_totp(&self, challenge_id: &str, code: &str) -> SpJwtResult<TokenContext> {
+        self.verify_challenge(challenge_id, code, CodeKind::Totp)
+            .await
+    }
+
+    /// Second step of a login with a one-time recovery code.
+    pub async fn verify_recovery_code(
+        &self,
+        challenge_id: &str,
+        code: &str,
+    ) -> SpJwtResult<TokenContext> {
+        self.verify_challenge(challenge_id, code, CodeKind::Recovery)
+            .await
+    }
+
+    /// Removes the authenticator and all its recovery codes; the proof is a TOTP code or a
+    /// recovery code (a wrong one counts toward the lock).
+    pub async fn disable(&self, subject: &dyn JwtSubject, code: &str) -> SpJwtResult<()> {
+        self.assert_enabled()?;
+        let factor = self
+            .confirmed_factor_of(subject.jwt_subject_type(), &subject.jwt_subject_id())
+            .await?;
+        self.consume(&factor, code, CodeKind::Either, false).await?;
+        self.store.delete_factor(factor.id).await?;
+        self.event_for(&factor, |factor_id, subject_type, subject_id| {
+            SpJwtEvent::TotpDisabled {
+                factor_id,
+                subject_type,
+                subject_id,
+            }
+        });
+        Ok(())
+    }
+
+    /// Replaces the recovery codes (old ones stop working) and returns the new plaintext once.
+    /// Needs the same proof as [`disable`](Self::disable).
+    pub async fn regenerate_recovery_codes(
+        &self,
+        subject: &dyn JwtSubject,
+        code: &str,
+    ) -> SpJwtResult<Vec<Secret>> {
+        self.assert_enabled()?;
+        let factor = self
+            .confirmed_factor_of(subject.jwt_subject_type(), &subject.jwt_subject_id())
+            .await?;
+        self.consume(&factor, code, CodeKind::Either, false).await?;
+        self.replace_recovery_codes(&factor).await
     }
 
     /// The failure tail shared by every code kind: events, and the lock at the cap. Always
