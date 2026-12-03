@@ -499,3 +499,21 @@ fn custom_claims_survive_a_round_trip() {
     assert_eq!(f.codec.verify(&jwt).unwrap().custom["tenant_id"], 9);
     let _ = &f.cfg;
 }
+
+#[test]
+fn negative_clock_skew_behaves_as_zero_and_large_skew_is_capped() {
+    let mut cfg = test_config(SpAlgorithm::Rs256);
+    cfg.clock_skew_seconds = -5;
+    let f = fx_with(cfg);
+    // with an unclamped -5 these would be rejected (exp "expired", nbf "in the future")
+    assert!(f.codec.verify(&with_exp(&f, NOW + 3)).is_ok());
+    let mut p = good_payload(&f);
+    p["nbf"] = NOW.into();
+    assert!(f.codec.verify(&forge(&std_header(), &p)).is_ok());
+
+    let mut cfg = test_config(SpAlgorithm::Rs256);
+    cfg.clock_skew_seconds = 100_000;
+    let big = fx_with(cfg);
+    assert!(big.codec.verify(&with_exp(&big, NOW - 299)).is_ok());
+    assert_eq!(fail(&big, &with_exp(&big, NOW - 301)), VerifyFailure::Expired);
+}

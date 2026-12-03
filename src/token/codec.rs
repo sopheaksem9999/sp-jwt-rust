@@ -38,6 +38,9 @@ pub enum VerifyFailure {
     Audience,
 }
 
+/// Upper bound of the clock skew actually applied (`validate` also flags values above it).
+const MAX_SKEW_SECS: i64 = 300;
+
 /// Tokens longer than this are refused before any parsing.
 const MAX_TOKEN_BYTES: usize = 8 * 1024;
 
@@ -73,7 +76,7 @@ impl JwtCodec {
             issuer: cfg.issuer.clone().unwrap_or_default(),
             audience: cfg.audience.clone().filter(|a| !a.is_empty()),
             access_ttl_secs: cfg.access_ttl_minutes.saturating_mul(60),
-            skew: cfg.clock_skew_seconds.max(0),
+            skew: cfg.clock_skew_seconds.clamp(0, MAX_SKEW_SECS),
             clock,
         }
     }
