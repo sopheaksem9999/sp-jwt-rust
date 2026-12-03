@@ -2,6 +2,8 @@
 //! both the in-memory and the SQL store must pass.
 #![allow(dead_code)]
 
+pub mod http;
+
 use serde_json::Map;
 use sp_jwt_rust::store::session::SessionStore;
 use sp_jwt_rust::{

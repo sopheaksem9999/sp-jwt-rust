@@ -175,3 +175,7 @@ required-features = ["sessions"]
 [[test]]
 name = "session_service"
 required-features = ["sessions"]
+
+[[test]]
+name = "session_http"
+required-features = ["sessions"]
