@@ -4,6 +4,8 @@
 
 mod memory;
 mod records;
+#[cfg(feature = "sessions")]
+pub mod session;
 pub mod sql;
 
 pub use memory::MemoryTokenStore;

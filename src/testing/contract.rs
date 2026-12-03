@@ -352,10 +352,36 @@ async fn login(
     if directory.is_mfa_user(&email) {
         return super::contract_mfa::start_challenge(&services, &id, &email).await;
     }
-    let Ok(context) = TokenContext::new() else {
+    let Ok(context) = login_context(&request) else {
         return server_error();
     };
     issue_login_response(&services, &tokens, &id, &email, context).await
+}
+
+/// The context of a first-step login: a *new* session (no session id, which `TokenContext::new`
+/// presets) carrying the request's `User-Agent` and the optional `X-Contract-Device-Id` header,
+/// so the sessions module can list them and tell a new device from a known one.
+fn login_context(request: &Request) -> SpJwtResult<TokenContext> {
+    let mut context = TokenContext::new()?;
+    context.session_id = None;
+    let header = |name: &str| {
+        request
+            .headers()
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(str::to_owned)
+    };
+    if let Some(device) = header("x-contract-device-id") {
+        context = context.with_device(&device, header("x-contract-device-name").as_deref());
+    }
+    if let Some(agent) = header("user-agent") {
+        let mut meta = serde_json::Map::new();
+        meta.insert("user_agent".to_owned(), Value::String(agent));
+        context = context.with_metadata(meta);
+    }
+    Ok(context)
 }
 
 /// The `{user, token}` answer of a completed login (first or second step), with the refresh
@@ -431,6 +457,17 @@ pub fn contract_app_mfa(
     transport: &str,
     resend_cooldown_secs: i64,
 ) -> Application {
+    contract_app_events(flags, issuer, transport, resend_cooldown_secs, None)
+}
+
+/// Like [`contract_app_mfa`] with an explicit event sink (tests read what the harness emitted).
+pub fn contract_app_events(
+    flags: ContractFlags,
+    issuer: &str,
+    transport: &str,
+    resend_cooldown_secs: i64,
+    events: Option<Arc<dyn crate::events::EventSink>>,
+) -> Application {
     #[cfg(not(feature = "mfa"))]
     assert!(
         !flags.mfa,
@@ -440,6 +477,11 @@ pub fn contract_app_mfa(
     assert!(
         !flags.first_factor_otp,
         "CONTRACT_OTP=1 needs the `first-factor-otp` feature (cargo run --features testing,first-factor-otp ...)"
+    );
+    #[cfg(not(feature = "sessions"))]
+    assert!(
+        !flags.sessions,
+        "CONTRACT_SESSIONS=1 needs the `sessions` feature (cargo run --features testing,sessions ...)"
     );
     let _ = (flags, resend_cooldown_secs);
     let transport = match transport {
@@ -479,6 +521,9 @@ pub fn contract_app_mfa(
 
     #[allow(unused_mut)]
     let mut provider = SpJwtRustServiceProvider::new().with_subject_resolver(directory.clone());
+    if let Some(events) = events {
+        provider = provider.with_event_sink(events);
+    }
     #[cfg(feature = "mfa")]
     let capture = Arc::new(super::contract_mfa::OtpCapture::default());
     #[cfg(feature = "mfa")]
@@ -517,6 +562,11 @@ pub fn contract_app_mfa(
             #[cfg(feature = "first-factor-otp")]
             if flags.first_factor_otp {
                 super::contract_otp::configure(cfg);
+            }
+            #[cfg(feature = "sessions")]
+            if flags.sessions {
+                cfg.session_routes.enabled = true;
+                cfg.new_device_event = true;
             }
         })
         .with_services(move |app| {

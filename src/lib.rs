@@ -46,6 +46,8 @@ pub use guards::{
 };
 #[cfg(feature = "jwks")]
 pub use http::register_jwks_route;
+#[cfg(feature = "sessions")]
+pub use modules::sessions::{SessionService, SessionView};
 pub use provider::{SpJwtRegistry, SpJwtRustServiceProvider, SpJwtServices};
 pub use secret::Secret;
 pub use security::{HashKey, HashKeyRepository, HashKeyState, HashedSecret, SecretHasher};
@@ -60,6 +62,8 @@ pub use token::{
     TokenPair, TokenService, TokenSubject,
 };
 
+#[cfg(feature = "sessions")]
+pub use store::session::{SessionRow, SessionStore};
 pub use store::{
     AccessTokenRecord, Dialect, IssuedRows, MemoryTokenStore, RefreshTokenRecord, RotateOutcome,
     SqlTokenStore, TokenStore,

@@ -14,7 +14,7 @@ use crate::contracts::{SubjectResolver, TokenContextValidator};
 use crate::error::{SpJwtError, SpJwtResult};
 use crate::events::{EventSink, LaravelEventSink};
 use crate::guards::{AccessTokenAuthenticator, JwtGuard};
-use crate::http::{EnvelopeRegistry, ResponseEnvelope};
+use crate::http::{EnvelopeRegistry, NamedMiddleware, ResponseEnvelope};
 #[cfg(feature = "first-factor-otp")]
 use crate::modules::first_factor::{
     DefaultFirstFactorUserResolver, FirstFactorOtpBroker, FirstFactorOtpRatePolicy,
@@ -28,10 +28,14 @@ use crate::modules::mfa::{
 };
 #[cfg(any(feature = "mfa", feature = "first-factor-otp"))]
 use crate::modules::otp::{OtpChannelSender, OtpDeliveryAwareSender, OtpSenders};
+#[cfg(feature = "sessions")]
+use crate::modules::sessions::{SessionService, StoreDeviceHistory};
 use crate::security::{HashKeyRepository, SecretHasher};
 #[cfg(feature = "first-factor-otp")]
 use crate::security::{MemoryRateLimitStore, RateLimitStore};
 use crate::signing::{ConfigSigningKeyRepository, SigningKey, SigningKeyRepository};
+#[cfg(feature = "sessions")]
+use crate::store::session::SessionStore;
 use crate::store::{MemoryTokenStore, SqlTokenStore, TokenStore};
 use crate::token::{JwtCodec, TokenService};
 
@@ -46,6 +50,9 @@ pub struct SpJwtRegistry {
     event_sink: Option<Arc<dyn EventSink>>,
     envelopes: EnvelopeRegistry,
     invocation: Option<Vec<OsString>>,
+    named_middleware: std::collections::BTreeMap<String, Arc<dyn NamedMiddleware>>,
+    #[cfg(feature = "sessions")]
+    session_store: Option<Arc<dyn SessionStore>>,
     #[cfg(feature = "mfa")]
     mfa_store: Option<Arc<dyn MfaStore>>,
     #[cfg(feature = "mfa")]
@@ -88,6 +95,13 @@ pub struct SpJwtServices {
     pub authenticator: Option<Arc<dyn AccessTokenAuthenticator>>,
     /// Host-registered response envelopes by name (`token_endpoints.response_envelope`).
     pub envelopes: EnvelopeRegistry,
+    /// Session queries and ownership-scoped revocation: the token store itself by default
+    /// (memory and database), or the host's `with_session_store`.
+    #[cfg(feature = "sessions")]
+    pub session_store: Option<Arc<dyn SessionStore>>,
+    /// The session service, when `session_routes.enabled` and everything it needs is wired.
+    #[cfg(feature = "sessions")]
+    pub sessions: Option<Arc<SessionService>>,
     /// The MFA brokers, when any part of `mfa` is switched on.
     #[cfg(feature = "mfa")]
     pub mfa: Option<Arc<MfaServices>>,
@@ -180,6 +194,31 @@ impl SpJwtRustServiceProvider {
         envelope: Arc<dyn ResponseEnvelope>,
     ) -> Self {
         self.registry.envelopes.register(name, envelope);
+        self
+    }
+
+    /// The session store (listing and ownership-scoped revocation). Defaults to the token store
+    /// itself when the provider builds it (`SP_JWT_STORE=memory` or `database`); a host that
+    /// supplies its own `with_token_store` supplies this one too.
+    #[cfg(feature = "sessions")]
+    #[must_use]
+    pub fn with_session_store(mut self, store: Arc<dyn SessionStore>) -> Self {
+        self.registry.session_store = Some(store);
+        self
+    }
+
+    /// Registers a middleware under `name`, for `session_routes.middleware` (PHP lists Laravel
+    /// middleware strings; here the host registers the implementation). It runs after the JWT
+    /// guard. A configured name that is not registered fails `sp-jwt:validate` and boot closed.
+    #[must_use]
+    pub fn with_named_middleware(
+        mut self,
+        name: impl Into<String>,
+        middleware: Arc<dyn NamedMiddleware>,
+    ) -> Self {
+        self.registry
+            .named_middleware
+            .insert(name.into(), middleware);
         self
     }
 
@@ -493,6 +532,10 @@ impl ServiceProvider for SpJwtRustServiceProvider {
         app.instance_as(keys);
         let env = AppEnv::from_config(app.config());
         let mut bound = BoundServices::default();
+        // The session store defaults to the token store the provider builds itself; a host that
+        // brings its own token store brings its own session store.
+        #[cfg(feature = "sessions")]
+        let mut default_sessions: Option<Arc<dyn SessionStore>> = None;
         let store: Arc<dyn TokenStore> = match (&self.registry.token_store, config.store) {
             (Some(store), _) => {
                 bound.insert("token_store");
@@ -500,13 +543,32 @@ impl ServiceProvider for SpJwtRustServiceProvider {
             }
             (None, StoreKind::Memory) => {
                 bound.insert("token_store");
-                Arc::new(MemoryTokenStore::default())
+                let memory = Arc::new(MemoryTokenStore::default());
+                #[cfg(feature = "sessions")]
+                {
+                    default_sessions = Some(memory.clone());
+                }
+                memory
             }
             (None, StoreKind::Database) => {
                 bound.insert("token_store");
+                #[cfg(feature = "sessions")]
+                {
+                    default_sessions = Some(Arc::new(SqlTokenStore::new(None)));
+                }
                 Arc::new(SqlTokenStore::new(None))
             }
         };
+        #[cfg(feature = "sessions")]
+        let session_store: Option<Arc<dyn SessionStore>> =
+            self.registry.session_store.clone().or(default_sessions);
+        #[cfg(feature = "sessions")]
+        if session_store.is_some() {
+            bound.insert("session_store");
+        }
+        for name in self.registry.named_middleware.keys() {
+            bound.insert(format!("middleware:{name}"));
+        }
         // The token service needs a usable hash key; with an invalid hash key configuration
         // nothing is bound (and `boot()` refuses to start, see `console::validate`).
         if self.registry.resolver.is_some() {
@@ -535,6 +597,11 @@ impl ServiceProvider for SpJwtRustServiceProvider {
                 bound.insert("rate_limit_store");
             }
         }
+        let events: Arc<dyn EventSink> = self
+            .registry
+            .event_sink
+            .clone()
+            .unwrap_or_else(|| Arc::new(LaravelEventSink));
         let token_service = HashKeyRepository::new(&config.hash_keys)
             .ok()
             .map(Arc::new)
@@ -542,11 +609,7 @@ impl ServiceProvider for SpJwtRustServiceProvider {
                 app.instance_as(hash_keys.clone());
                 let hasher = Arc::new(SecretHasher::new(hash_keys));
                 app.instance_as(hasher.clone());
-                let events: Arc<dyn EventSink> = self
-                    .registry
-                    .event_sink
-                    .clone()
-                    .unwrap_or_else(|| Arc::new(LaravelEventSink));
+                let events = events.clone();
                 #[cfg(feature = "mfa")]
                 {
                     mfa_services = self.build_mfa(&config, &hasher, &clock, &events);
@@ -561,6 +624,13 @@ impl ServiceProvider for SpJwtRustServiceProvider {
                         .with_validators(self.registry.validators.clone());
                 if let Some(resolver) = &self.registry.resolver {
                     service = service.with_resolver(resolver.clone());
+                }
+                #[cfg(feature = "sessions")]
+                if config.new_device_event
+                    && let Some(store) = &session_store
+                {
+                    service = service
+                        .with_device_history(Arc::new(StoreDeviceHistory::new(store.clone())));
                 }
                 let service = Arc::new(service);
                 app.instance_as(service.clone());
@@ -584,6 +654,24 @@ impl ServiceProvider for SpJwtRustServiceProvider {
         if authenticator.is_some() {
             bound.insert("authenticator");
         }
+        #[cfg(feature = "sessions")]
+        let sessions: Option<Arc<SessionService>> = match (
+            config.session_routes.enabled,
+            &session_store,
+            &token_service,
+        ) {
+            (true, Some(store), Some(tokens)) => {
+                let service = Arc::new(SessionService::new(
+                    store.clone(),
+                    tokens.clone(),
+                    clock.clone(),
+                    events.clone(),
+                ));
+                app.instance_as(service.clone());
+                Some(service)
+            }
+            _ => None,
+        };
         let services = Arc::new(SpJwtServices {
             config,
             clock,
@@ -592,6 +680,10 @@ impl ServiceProvider for SpJwtRustServiceProvider {
             validators: self.registry.validators.clone(),
             authenticator,
             envelopes: self.registry.envelopes.clone(),
+            #[cfg(feature = "sessions")]
+            session_store,
+            #[cfg(feature = "sessions")]
+            sessions,
             #[cfg(feature = "mfa")]
             mfa: mfa_services,
             #[cfg(feature = "first-factor-otp")]
@@ -603,6 +695,15 @@ impl ServiceProvider for SpJwtRustServiceProvider {
             let services = services.clone();
             app.routing().routes(move |route| {
                 crate::http::register_first_factor_routes(route, services, broker);
+            });
+        }
+
+        #[cfg(feature = "sessions")]
+        if let Some(service) = services.sessions.clone() {
+            let services = services.clone();
+            let named = self.registry.named_middleware.clone();
+            app.routing().routes(move |route| {
+                crate::http::register_session_routes(route, services, service, &named);
             });
         }
 

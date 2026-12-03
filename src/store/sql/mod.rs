@@ -8,6 +8,8 @@
 mod dialect;
 mod rotate;
 mod rows;
+#[cfg(feature = "sessions")]
+mod sessions;
 
 pub(crate) use self::rows::ts;
 #[cfg(any(feature = "mfa", feature = "first-factor-otp"))]
@@ -22,6 +24,8 @@ pub use dialect::Dialect;
 pub use rotate::RotateSql;
 #[cfg(any(feature = "mfa", feature = "first-factor-otp"))]
 pub(crate) use rotate::recover;
+#[cfg(feature = "sessions")]
+pub use sessions::SessionSql;
 
 use self::rows::{
     ACCESS, REFRESH, access_from_row, bind_access, bind_refresh, insert_access, insert_refresh,
@@ -32,11 +36,55 @@ use crate::error::{BoxFuture, SpJwtError, SpJwtResult};
 
 /// Retries of a transaction cancelled by a deadlock, serialization failure or SQLite `BUSY`.
 pub(crate) const ATTEMPTS: u32 = 3;
+/// Revokes lock rows a rotation is inserting around, so on MySQL they can lose a deadlock more
+/// than once under heavy contention; a revoke is worth more retries than a rotation.
+pub(crate) const REVOKE_ATTEMPTS: u32 = 10;
 
 /// Token rows in `sp_jwt_access_tokens` / `sp_jwt_refresh_tokens`.
 #[derive(Debug, Clone)]
 pub struct SqlTokenStore {
     connection: Option<String>,
+    /// Renders statements for another dialect than the connection's (tests only).
+    #[cfg(feature = "testing")]
+    dialect: Option<Dialect>,
+}
+
+/// The row-lock statements a revoke starts with on PostgreSQL and MySQL (`None` on SQLite, whose
+/// single writer needs none): a rotation holds its old refresh row `FOR UPDATE` while it inserts
+/// the next rows, so a revoke that locked the same rows first waits for it and then sees them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RevokeLocks {
+    /// `revoke_session`: `session_id`.
+    pub session: Option<String>,
+    /// `revoke_subject`: `user_type`, `user_id` and, with an exception, `session_id`.
+    pub subject: Option<String>,
+}
+
+impl RevokeLocks {
+    pub fn render(d: Dialect, except_session: bool) -> Self {
+        let lock = matches!(d, Dialect::Postgres | Dialect::Mysql);
+        Self {
+            session: lock.then(|| {
+                format!(
+                    "SELECT id FROM {REFRESH} WHERE session_id = {} AND revoked_at IS NULL FOR UPDATE",
+                    d.ph(1)
+                )
+            }),
+            subject: lock.then(|| {
+                let except = if except_session {
+                    format!(" AND session_id <> {}", d.ph(3))
+                } else {
+                    String::new()
+                };
+                format!(
+                    "SELECT id FROM {REFRESH} WHERE user_type = {} AND user_id = {} \
+                     AND revoked_at IS NULL{except} FOR UPDATE",
+                    d.ph(1),
+                    d.ph(2)
+                )
+            }),
+        }
+    }
 }
 
 impl SqlTokenStore {
@@ -45,7 +93,30 @@ impl SqlTokenStore {
     pub fn new(connection: Option<&str>) -> Self {
         Self {
             connection: connection.map(str::to_owned),
+            #[cfg(feature = "testing")]
+            dialect: None,
         }
+    }
+
+    /// Tests only: render and run statements for `dialect` whatever the connection is, so a
+    /// SQLite database rejects the `FOR UPDATE` of the PostgreSQL/MySQL row locks and a test
+    /// can prove the lock call sites run.
+    #[cfg(feature = "testing")]
+    #[doc(hidden)]
+    pub fn with_dialect_for_tests(mut self, dialect: Dialect) -> Self {
+        self.dialect = Some(dialect);
+        self
+    }
+
+    /// The revoke row locks rendered for `dialect` (tests, diagnostics).
+    pub fn render_revoke_locks(dialect: Dialect, except_session: bool) -> RevokeLocks {
+        RevokeLocks::render(dialect, except_session)
+    }
+
+    /// The statements of the session store, rendered for `dialect` (tests, diagnostics).
+    #[cfg(feature = "sessions")]
+    pub fn render_session_sql(dialect: Dialect, except_session: bool) -> SessionSql {
+        SessionSql::render(dialect, except_session)
     }
 
     /// The statements of one rotation, rendered for `dialect` (tests, diagnostics).
@@ -54,7 +125,13 @@ impl SqlTokenStore {
     }
 
     fn conn(&self) -> SpJwtResult<(AnyConnection, Dialect)> {
-        connect(self.connection.as_deref())
+        #[allow(unused_mut)]
+        let (connection, mut dialect) = connect(self.connection.as_deref())?;
+        #[cfg(feature = "testing")]
+        if let Some(forced) = self.dialect {
+            dialect = forced;
+        }
+        Ok((connection, dialect))
     }
 }
 
@@ -183,7 +260,15 @@ impl TokenStore for SqlTokenStore {
                 )
             });
             let statements = &statements;
-            conn.transaction_with_attempts(ATTEMPTS, async |tx| {
+            let lock = RevokeLocks::render(d, false).session;
+            let lock = &lock;
+            conn.transaction_with_attempts(REVOKE_ATTEMPTS, async |tx| {
+                if let Some(lock) = lock {
+                    tx.query(sql(lock.clone()))
+                        .bind(session_id)
+                        .select()
+                        .await?;
+                }
                 let mut changed = 0;
                 for statement in statements {
                     changed += tx
@@ -227,7 +312,16 @@ impl TokenStore for SqlTokenStore {
                 )
             });
             let statements = &statements;
-            conn.transaction_with_attempts(ATTEMPTS, async |tx| {
+            let lock = RevokeLocks::render(d, except_session.is_some()).subject;
+            let lock = &lock;
+            conn.transaction_with_attempts(REVOKE_ATTEMPTS, async |tx| {
+                if let Some(lock) = lock {
+                    let mut query = tx.query(sql(lock.clone())).bind(user_type).bind(user_id);
+                    if let Some(session) = except_session {
+                        query = query.bind(session);
+                    }
+                    query.select().await?;
+                }
                 let mut changed = 0;
                 for statement in statements {
                     let mut query = tx

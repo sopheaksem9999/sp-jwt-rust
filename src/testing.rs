@@ -14,8 +14,8 @@ pub use contract_otp::{CONTRACT_OTP_CODE, CONTRACT_OTP_DESTINATION, NoDelivery};
 pub use contract::CONTRACT_MFA_EMAIL;
 pub use contract::{
     CONTRACT_USER_EMAIL, ContractArgs, ContractDirectory, ContractEnv, ContractFlags,
-    DEFAULT_CONTRACT_PORT, contract_app, contract_app_for, contract_app_mfa, contract_app_with,
-    parse_contract_args, refuse_production, seed_contract_user,
+    DEFAULT_CONTRACT_PORT, contract_app, contract_app_events, contract_app_for, contract_app_mfa,
+    contract_app_with, parse_contract_args, refuse_production, seed_contract_user,
 };
 
 use std::collections::HashMap;
