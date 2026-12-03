@@ -230,14 +230,18 @@ impl RefreshCookie {
         if !valid_name(&cfg.csrf.cookie) || cfg.csrf.cookie == rc.name {
             return Err("token_endpoints.csrf.cookie");
         }
-        if !valid_name(&cfg.csrf.header) {
+        if !valid_name(&cfg.csrf.header) || reserved_header(&cfg.csrf.header) {
             return Err("token_endpoints.csrf.header");
         }
         let csrf_header = HeaderName::from_bytes(cfg.csrf.header.as_bytes())
             .map_err(|_| "token_endpoints.csrf.header")?;
         let path = match rc.path.as_deref() {
             Some(p) if !p.is_empty() => p.to_owned(),
-            _ => format!("/{}/token", cfg.route_prefix.trim_matches('/')),
+            _ => match cfg.route_prefix.trim_matches('/') {
+                // The router mounts `/token/refresh` for an empty prefix.
+                "" => "/token".to_owned(),
+                prefix => format!("/{prefix}/token"),
+            },
         };
         if !valid_path(&path) {
             return Err(if rc.path.as_deref().is_some_and(|p| !p.is_empty()) {
@@ -431,4 +435,30 @@ impl RefreshCookie {
 
 fn valid_value_or_empty(value: &str) -> bool {
     value.is_empty() || valid_value(value)
+}
+
+/// Headers the CSRF echo must never use: the response header carrying the fresh value is
+/// inserted (replacing any existing one), so these would clobber `Set-Cookie` or framing.
+fn reserved_header(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.starts_with("content-")
+        || matches!(
+            lower.as_str(),
+            "set-cookie"
+                | "cookie"
+                | "authorization"
+                | "proxy-authorization"
+                | "cache-control"
+                | "pragma"
+                | "host"
+                | "connection"
+                | "keep-alive"
+                | "transfer-encoding"
+                | "upgrade"
+                | "te"
+                | "trailer"
+                | "proxy-connection"
+                | "location"
+                | "vary"
+        )
 }

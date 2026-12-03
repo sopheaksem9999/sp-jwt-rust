@@ -505,3 +505,55 @@ fn max_age_is_never_negative_for_an_already_expired_pair() {
     let (_, _, attrs) = parse(find(&lines, "sp_refresh_token"));
     assert_eq!(attr(&attrs, "Max-Age"), Some("0"));
 }
+
+#[test]
+fn reserved_csrf_header_names_are_rejected() {
+    for name in [
+        "Set-Cookie",
+        "set-cookie",
+        "Cookie",
+        "Authorization",
+        "Content-Type",
+        "Content-Length",
+        "content-encoding",
+        "Cache-Control",
+        "Host",
+        "Connection",
+        "Transfer-Encoding",
+        "Upgrade",
+        "Keep-Alive",
+        "Proxy-Authorization",
+        "TE",
+        "Trailer",
+    ] {
+        let mut c = cfg();
+        c.csrf.header = name.into();
+        assert!(RefreshCookie::new(&c).is_err(), "{name}");
+        assert_eq!(
+            RefreshCookie::validate(&c),
+            Err("token_endpoints.csrf.header"),
+            "{name}"
+        );
+    }
+    let mut ok = cfg();
+    ok.csrf.header = "X-SP-CSRF".into();
+    assert!(RefreshCookie::new(&ok).is_ok());
+}
+
+#[test]
+fn empty_or_root_route_prefix_gives_a_cookie_path_that_matches_the_route() {
+    for prefix in ["", "/", "//"] {
+        let mut c = cfg();
+        c.route_prefix = prefix.into();
+        let mut headers = HeaderMap::new();
+        cookie(&c).attach(&mut headers, &pair());
+        let lines = set_cookies(&headers);
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.starts_with("sp_refresh_token=") && l.contains("Path=/token;")),
+            "{prefix:?}: {lines:?}"
+        );
+        assert!(!lines.iter().any(|l| l.contains("//")), "{prefix:?}");
+    }
+}
