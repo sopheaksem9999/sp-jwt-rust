@@ -147,3 +147,77 @@ async fn control_characters_in_purpose_and_requested_type_are_invalid_input() {
             .is_none()
     );
 }
+
+// M8a: the locked event is emitted once, at the transition.
+#[tokio::test]
+async fn the_locked_event_is_emitted_once_not_on_every_refused_attempt() {
+    let r = rig();
+    let (id, code) = sent(&r).await;
+    let bad = if code == "000000" { "000001" } else { "000000" };
+    for _ in 0..15 {
+        let _ = r.broker.verify(&id, bad, Some(FfRig::dest()), IP).await;
+    }
+    let locked = r
+        .events
+        .events()
+        .iter()
+        .filter(|e| e.name() == "FirstFactorOtpLocked")
+        .count();
+    assert_eq!(locked, 1);
+}
+
+// M8b: a failure to retire older codes after the send does not fail the request.
+struct FailingSupersede(Arc<dyn sp_jwt_rust::modules::first_factor::FirstFactorOtpStore>);
+
+macro_rules! delegate {
+    ($($name:ident($($arg:ident: $ty:ty),*) -> $ret:ty;)*) => {$(
+        fn $name<'a>(&'a self, $($arg: $ty),*) -> sp_jwt_rust::BoxFuture<'a, $ret> {
+            self.0.$name($($arg),*)
+        }
+    )*};
+}
+
+impl sp_jwt_rust::modules::first_factor::FirstFactorOtpStore for FailingSupersede {
+    delegate! {
+        insert(r: sp_jwt_rust::modules::first_factor::FirstFactorOtpRecord) -> sp_jwt_rust::SpJwtResult<()>;
+        delete(id: uuid::Uuid) -> sp_jwt_rust::SpJwtResult<()>;
+        find(id: uuid::Uuid) -> sp_jwt_rust::SpJwtResult<Option<sp_jwt_rust::modules::first_factor::FirstFactorOtpRecord>>;
+        raise_attempts(id: uuid::Uuid, n: u16) -> sp_jwt_rust::SpJwtResult<bool>;
+        reserve_attempt(id: uuid::Uuid, now: i64) -> sp_jwt_rust::SpJwtResult<Option<u16>>;
+        consume(id: uuid::Uuid, now: i64) -> sp_jwt_rust::SpJwtResult<bool>;
+    }
+
+    fn latest_active<'a>(
+        &'a self,
+        h: &'a str,
+        p: &'a str,
+        now: i64,
+    ) -> sp_jwt_rust::BoxFuture<
+        'a,
+        sp_jwt_rust::SpJwtResult<Option<sp_jwt_rust::modules::first_factor::FirstFactorOtpRecord>>,
+    > {
+        self.0.latest_active(h, p, now)
+    }
+
+    fn supersede_older<'a>(
+        &'a self,
+        _keep: uuid::Uuid,
+        _now: i64,
+    ) -> sp_jwt_rust::BoxFuture<'a, sp_jwt_rust::SpJwtResult<Vec<uuid::Uuid>>> {
+        Box::pin(async { Err(SpJwtError::Store("boom".into())) })
+    }
+}
+
+#[tokio::test]
+async fn a_retire_failure_after_a_delivered_code_still_answers_success() {
+    let inner = Arc::new(sp_jwt_rust::modules::first_factor::MemoryFirstFactorOtpStore::default());
+    let r = ffotp_common::rig_with_store(Arc::new(FailingSupersede(inner)), |_| {});
+    let sent = r
+        .broker
+        .request(FfRig::dest(), "login", None, IP)
+        .await
+        .expect("the code was delivered");
+    assert_eq!(r.sender.count(), 1);
+    assert!(r.sender.last_code().len() >= 4);
+    drop(sent);
+}

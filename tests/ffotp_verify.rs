@@ -152,13 +152,13 @@ async fn wrong_code_reserves_attempt_emits_failed_and_fifth_wrong_emits_locked()
         assert_eq!(count(&r, "FirstFactorOtpFailed"), usize::from(n));
         assert_eq!(count(&r, "FirstFactorOtpLocked"), usize::from(n == 5));
     }
-    // a sixth guess is refused without a comparison; it still reports the lock
+    // a sixth guess is refused without a comparison and does not announce the lock again
     r.broker
         .verify(&otp_id, &wrong(&code), Some(FfRig::dest()), IP)
         .await
         .unwrap_err();
     assert_eq!(count(&r, "FirstFactorOtpFailed"), 5);
-    assert_eq!(count(&r, "FirstFactorOtpLocked"), 2);
+    assert_eq!(count(&r, "FirstFactorOtpLocked"), 1);
     assert_eq!(
         r.resolver.resolves.load(Ordering::SeqCst),
         0,

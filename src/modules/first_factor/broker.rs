@@ -267,14 +267,11 @@ impl FirstFactorOtpBroker {
 
         let now = self.clock.now_unix();
         let Some(count) = self.store.reserve_attempt(id, now).await? else {
-            if row.verified_at.is_none() {
-                if row.expires_at <= now {
-                    self.events
-                        .dispatch(SpJwtEvent::FirstFactorOtpExpired { otp_id: id });
-                } else if row.attempts >= row.max_attempts {
-                    self.events
-                        .dispatch(SpJwtEvent::FirstFactorOtpLocked { otp_id: id });
-                }
+            // A lock is announced once, when the last guess spends the budget (below), not on
+            // every refused attempt.
+            if row.verified_at.is_none() && row.expires_at <= now {
+                self.events
+                    .dispatch(SpJwtEvent::FirstFactorOtpExpired { otp_id: id });
             }
             return Err(fail());
         };
@@ -463,8 +460,11 @@ impl FirstFactorOtpBroker {
             }
         }
 
-        self.retire_older(otp_id, destination_hash, purpose, now)
-            .await?;
+        // The code is out: a store hiccup while retiring older codes must not fail (and so
+        // roll back the allowance of) a request that was already delivered.
+        let _ = self
+            .retire_older(otp_id, destination_hash, purpose, now)
+            .await;
         self.events.dispatch(SpJwtEvent::OtpCodeCreated {
             otp_id,
             challenge_id: None,
