@@ -101,7 +101,7 @@ async fn revoke_other_session_then_its_tokens_are_401_and_own_still_works(app: A
     let other = list(&app, &b)
         .await
         .into_iter()
-        .find(|s| s["current"] == false)
+        .find(|s| s["device_id"] == "phone")
         .unwrap();
     let id = other["id"].as_str().unwrap();
     delete(&app, &b, &format!("/auth/sessions/{id}"))
