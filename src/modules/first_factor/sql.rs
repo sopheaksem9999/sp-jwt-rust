@@ -64,6 +64,7 @@ pub struct FirstFactorSql {
     pub supersede_one: String,
     pub raise_attempts: String,
     pub reserve_attempt: String,
+    pub reserve_siblings: String,
     pub consume: String,
 }
 
@@ -114,6 +115,17 @@ impl FirstFactorSql {
                 ph(1),
                 ph(2),
                 ph(3)
+            ),
+            // The other open codes of the same destination and purpose spend the same guess.
+            reserve_siblings: format!(
+                "UPDATE {TABLE} SET attempts = attempts + 1, updated_at = {} \
+                 WHERE destination_hash = {} AND purpose = {} AND id <> {} \
+                 AND verified_at IS NULL AND expires_at > {} AND attempts < max_attempts",
+                ph(1),
+                ph(2),
+                ph(3),
+                ph(4),
+                ph(5)
             ),
             consume: format!(
                 "UPDATE {TABLE} SET verified_at = {}, updated_at = {} \
@@ -324,9 +336,13 @@ impl FirstFactorOtpStore for SqlFirstFactorOtpStore {
         Box::pin(async move {
             let (conn, d) = connect(self.connection.as_deref())?;
             let at = ts(now)?;
-            let reserve = FirstFactorSql::render(d).reserve_attempt;
-            let read = format!("SELECT attempts FROM {TABLE} WHERE id = {}", d.ph(1));
-            let (reserve, read) = (&reserve, &read);
+            let sql_text = FirstFactorSql::render(d);
+            let (reserve, siblings) = (&sql_text.reserve_attempt, &sql_text.reserve_siblings);
+            let read = format!(
+                "SELECT attempts, destination_hash, purpose FROM {TABLE} WHERE id = {}",
+                d.ph(1)
+            );
+            let read = &read;
             conn.transaction_with_attempts(ATTEMPTS, async |tx| {
                 let changed = tx
                     .query(sql(reserve.clone()))
@@ -345,7 +361,18 @@ impl FirstFactorOtpStore for SqlFirstFactorOtpStore {
                     .select_one()
                     .await?
                     .ok_or_else(query_error)?;
-                Ok(Some(small_from(&row, "attempts")?))
+                let count = small_from(&row, "attempts")?;
+                let hash: String = get(&row, "destination_hash")?;
+                let purpose: String = get(&row, "purpose")?;
+                tx.query(sql(siblings.clone()))
+                    .bind(at)
+                    .bind(hash.as_str())
+                    .bind(purpose.as_str())
+                    .bind(id)
+                    .bind(at)
+                    .update()
+                    .await?;
+                Ok(Some(count))
             })
             .await
             .map_err(|e| recover(&e))

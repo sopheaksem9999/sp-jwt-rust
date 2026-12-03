@@ -221,3 +221,92 @@ async fn a_retire_failure_after_a_delivered_code_still_answers_success() {
     assert!(r.sender.last_code().len() >= 4);
     drop(sent);
 }
+
+// M3: the attempt budget is shared by the old and the new code during a resend.
+struct HookSender {
+    broker: std::sync::OnceLock<Arc<FirstFactorOtpBroker>>,
+    old_id: std::sync::Mutex<Option<String>>,
+}
+
+impl sp_jwt_rust::modules::otp::OtpChannelSender for HookSender {
+    fn send<'a>(
+        &'a self,
+        d: &'a sp_jwt_rust::modules::otp::OtpDispatch,
+    ) -> sp_jwt_rust::BoxFuture<'a, sp_jwt_rust::SpJwtResult<()>> {
+        Box::pin(async move {
+            // The new code is stored and not yet delivered: guess against both codes.
+            let broker = self.broker.get().expect("broker").clone();
+            let old = self.old_id.lock().unwrap().clone().expect("old id");
+            let new = d.otp_id.to_string();
+            let bad = if d.code.expose() == "000000" {
+                "000001"
+            } else {
+                "000000"
+            };
+            for _ in 0..6 {
+                let _ = broker.verify(&old, bad, Some(FfRig::dest()), IP).await;
+                let _ = broker.verify(&new, bad, Some(FfRig::dest()), IP).await;
+            }
+            Ok(())
+        })
+    }
+}
+
+#[tokio::test]
+async fn old_and_new_code_share_one_attempt_budget_during_a_resend() {
+    let r = rig();
+    let (old_id, old_code) = sent(&r).await;
+    let bad = if old_code == "000000" {
+        "000001"
+    } else {
+        "000000"
+    };
+    for _ in 0..3 {
+        let _ = r.broker.verify(&old_id, bad, Some(FfRig::dest()), IP).await;
+    }
+    let hook = Arc::new(HookSender {
+        broker: std::sync::OnceLock::new(),
+        old_id: std::sync::Mutex::new(Some(old_id.clone())),
+    });
+    let policy = Arc::new(FirstFactorOtpRatePolicy::new(
+        Arc::new(MemoryRateLimitStore::default()),
+        r.hasher.clone(),
+        r.cfg.clone(),
+        r.clock.clone(),
+    ));
+    let broker = Arc::new(FirstFactorOtpBroker::new(FirstFactorParts {
+        store: r.store.clone(),
+        policy,
+        hasher: r.hasher.clone(),
+        senders: OtpSenders::new(None, Some(hook.clone())),
+        testmode: TestModePolicy::new(&r.cfg, &AppEnv::new("testing", false)),
+        resolver: r.resolver.clone(),
+        tokens: r.tokens.clone(),
+        clock: r.clock.clone(),
+        events: r.events.clone(),
+        cfg: r.cfg.clone(),
+    }));
+    hook.broker.set(broker.clone()).ok();
+    let failed_before = r
+        .events
+        .events()
+        .iter()
+        .filter(|e| e.name() == "FirstFactorOtpFailed")
+        .count();
+    r.clock.advance(61);
+    broker
+        .resend(&old_id, FfRig::dest(), IP)
+        .await
+        .expect("resent");
+    let failed = r
+        .events
+        .events()
+        .iter()
+        .filter(|e| e.name() == "FirstFactorOtpFailed")
+        .count()
+        - failed_before;
+    assert!(
+        failed <= 2,
+        "5 allowed - 3 spent = 2 guesses across old AND new, got {failed}"
+    );
+}

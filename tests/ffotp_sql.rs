@@ -314,6 +314,16 @@ fn race_deciding_statements_are_single_conditional_updates_on_all_dialects() {
             "{d:?}"
         );
         assert_eq!(
+            sql.reserve_siblings,
+            expected(
+                d,
+                "UPDATE sp_jwt_first_factor_otp_codes SET attempts = attempts + 1, updated_at = {1} \
+                 WHERE destination_hash = {2} AND purpose = {3} AND id <> {4} \
+                 AND verified_at IS NULL AND expires_at > {5} AND attempts < max_attempts"
+            ),
+            "{d:?}"
+        );
+        assert_eq!(
             sql.consume,
             expected(
                 d,
@@ -401,4 +411,46 @@ async fn live_postgres_races(app: Application) {
 #[ignore = "needs SP_JWT_TEST_MYSQL_URL"]
 async fn live_mysql_races(app: Application) {
     live_races(app).await;
+}
+
+#[laravel::test(app = create)]
+async fn a_guess_spends_one_budget_across_the_open_codes_of_a_destination(app: Application) {
+    let store = migrated(&app).await;
+    store
+        .insert(row(1, "a", "login", NOW, NOW + 300))
+        .await
+        .unwrap();
+    store
+        .insert(row(2, "a", "login", NOW + 1, NOW + 300))
+        .await
+        .unwrap();
+    store
+        .insert(row(3, "b", "login", NOW, NOW + 300))
+        .await
+        .unwrap();
+    store
+        .insert(row(4, "a", "other", NOW, NOW + 300))
+        .await
+        .unwrap();
+    assert_eq!(
+        store.reserve_attempt(id(1), NOW + 2).await.unwrap(),
+        Some(1)
+    );
+    assert_eq!(store.find(id(2)).await.unwrap().unwrap().attempts, 1);
+    assert_eq!(store.find(id(3)).await.unwrap().unwrap().attempts, 0);
+    assert_eq!(store.find(id(4)).await.unwrap().unwrap().attempts, 0);
+    // 50 racing guesses over both codes spend exactly max_attempts (5) in total
+    let wins = fifty(|n| {
+        let store = store.clone();
+        async move {
+            store
+                .reserve_attempt(id(if n % 2 == 0 { 1 } else { 2 }), NOW + 2)
+                .await
+                .unwrap()
+        }
+    })
+    .await;
+    assert_eq!(wins.into_iter().flatten().count(), 4);
+    assert_eq!(store.find(id(1)).await.unwrap().unwrap().attempts, 5);
+    assert_eq!(store.find(id(2)).await.unwrap().unwrap().attempts, 5);
 }

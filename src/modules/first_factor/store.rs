@@ -40,6 +40,9 @@ pub trait FirstFactorOtpStore: Send + Sync {
     /// `attempts < max_attempts`; `Some(new count)` iff one row changed. Called before the code
     /// is compared, so no number of concurrent guesses can evaluate more than `max_attempts`
     /// comparisons. The lock is the counter itself: there is no second write that could be lost.
+    /// The guess is spent on the one shared budget: every other open code of the same
+    /// destination and purpose (a resend whose new code is not yet delivered) is incremented in
+    /// the same atomic step, so old and new codes together allow at most `max_attempts` guesses.
     fn reserve_attempt<'a>(&'a self, id: Uuid, now: i64)
     -> BoxFuture<'a, SpJwtResult<Option<u16>>>;
 

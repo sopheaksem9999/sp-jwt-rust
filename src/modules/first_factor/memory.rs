@@ -171,13 +171,30 @@ impl FirstFactorOtpStore for MemoryFirstFactorOtpStore {
     ) -> BoxFuture<'a, SpJwtResult<Option<u16>>> {
         Box::pin(async move {
             let mut rows = self.lock()?;
-            match rows.get_mut(&id) {
+            let (count, hash, purpose) = match rows.get_mut(&id) {
                 Some(row) if is_active(row, now) && row.attempts < row.max_attempts => {
                     row.attempts += 1;
-                    Ok(Some(row.attempts))
+                    (
+                        row.attempts,
+                        row.destination_hash.clone(),
+                        row.purpose.clone(),
+                    )
                 }
-                _ => Ok(None),
+                _ => return Ok(None),
+            };
+            // One budget for every open code of the destination and purpose (a resend whose
+            // new code is not delivered yet leaves two): a guess spends it on all of them.
+            for row in rows.values_mut() {
+                if row.id != id
+                    && row.destination_hash == hash
+                    && row.purpose == purpose
+                    && is_active(row, now)
+                    && row.attempts < row.max_attempts
+                {
+                    row.attempts += 1;
+                }
             }
+            Ok(Some(count))
         })
     }
 
