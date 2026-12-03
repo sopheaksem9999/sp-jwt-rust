@@ -768,3 +768,50 @@ async fn fifty_concurrent_service_rotations_over_sqlite_one_winner_and_session_r
         (2, 2)
     );
 }
+
+#[laravel::test(app = create)]
+async fn json_null_scopes_and_claims_in_a_php_written_row_read_as_empty(app: Application) {
+    let store = migrated(&app).await;
+    let rows = pair(1, 100, "1");
+    store.insert_pair(rows.clone()).await.unwrap();
+    let db = laravel::db::default_connection().unwrap();
+    for table in ["sp_jwt_access_tokens", "sp_jwt_refresh_tokens"] {
+        db.query(laravel::db::sqlx::AssertSqlSafe(format!(
+            "UPDATE {table} SET scopes = 'null', claims = 'null'"
+        )))
+        .statement()
+        .await
+        .unwrap();
+    }
+    let access = store.find_access(rows.access.id).await.unwrap().unwrap();
+    assert!(access.scopes.is_empty() && access.claims.is_empty());
+    let refresh = store.find_refresh(rows.refresh.id).await.unwrap().unwrap();
+    assert!(refresh.scopes.is_empty() && refresh.claims.is_empty());
+    // a scalar that is not a list/object is still refused (fail closed)
+    db.query(laravel::db::sqlx::AssertSqlSafe(
+        "UPDATE sp_jwt_access_tokens SET scopes = '\"x\"'".to_owned(),
+    ))
+    .statement()
+    .await
+    .unwrap();
+    assert!(store.find_access(rows.access.id).await.is_err());
+}
+
+#[laravel::test(app = create)]
+async fn old_access_row_is_revoked_after_a_sql_rotation(app: Application) {
+    let store = migrated(&app).await;
+    let first = pair(1, 100, "1");
+    store.insert_pair(first.clone()).await.unwrap();
+    store
+        .rotate(first.refresh.id, NOW + 7, pair(2, 100, "1"))
+        .await
+        .unwrap();
+    let old = store.find_access(first.access.id).await.unwrap().unwrap();
+    assert_eq!(old.revoked_at, Some(NOW + 7));
+    let new = store
+        .find_access(Uuid::from_u128(4))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(new.revoked_at, None);
+}

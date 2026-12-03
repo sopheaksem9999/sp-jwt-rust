@@ -130,12 +130,18 @@ fn get<T: laravel::db::Decode>(row: &AnyRow, column: &str) -> SpJwtResult<T> {
 fn json_map(row: &AnyRow, column: &str) -> SpJwtResult<Map<String, Json>> {
     match get::<Json>(row, column)? {
         Json::Object(map) => Ok(map),
+        // PHP-written rows may hold a JSON null; read it as empty.
+        Json::Null => Ok(Map::new()),
         _ => Err(store_error()),
     }
 }
 
 fn json_strings(row: &AnyRow, column: &str) -> SpJwtResult<Vec<String>> {
-    serde_json::from_value(get::<Json>(row, column)?).map_err(|_| store_error())
+    match get::<Json>(row, column)? {
+        // PHP-written rows may hold a JSON null; read it as empty.
+        Json::Null => Ok(Vec::new()),
+        other => serde_json::from_value(other).map_err(|_| store_error()),
+    }
 }
 
 pub(super) fn access_from_row(row: &AnyRow) -> SpJwtResult<AccessTokenRecord> {
