@@ -12,8 +12,7 @@ use laravel::testing::prelude::*;
 use serde_json::Value;
 use sp_jwt_rust::testing::{StaticSubjectResolver, TestSubject, test_builder};
 use sp_jwt_rust::{
-    FixedClock, MemoryTokenStore, RecordingEventSink, SpJwtRustServiceProvider, TokenContext,
-    TokenPair, TokenService,
+    FixedClock, RecordingEventSink, SpJwtRustServiceProvider, TokenContext, TokenPair, TokenService,
 };
 
 pub const NOW: i64 = 1_800_000_000;
@@ -21,7 +20,7 @@ pub const NOW: i64 = 1_800_000_000;
 #[derive(Clone)]
 pub struct Handles {
     pub clock: Arc<FixedClock>,
-    pub store: Arc<MemoryTokenStore>,
+    pub store: Arc<super::CountingStore>,
     pub events: Arc<RecordingEventSink>,
     pub resolver: Arc<StaticSubjectResolver>,
 }
@@ -41,7 +40,7 @@ pub fn builder_with(
     tweak: impl FnOnce(SpJwtRustServiceProvider) -> SpJwtRustServiceProvider,
 ) -> ApplicationBuilder {
     let clock = Arc::new(FixedClock::new(NOW));
-    let store = Arc::new(MemoryTokenStore::default());
+    let store = Arc::new(super::CountingStore::default());
     let events = Arc::new(RecordingEventSink::new());
     let resolver = Arc::new(StaticSubjectResolver::new());
     for id in ["1", "2"] {

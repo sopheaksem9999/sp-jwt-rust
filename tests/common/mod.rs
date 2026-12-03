@@ -24,6 +24,7 @@ pub struct CountingStore {
     calls: Mutex<HashMap<&'static str, usize>>,
     pub fail_insert: AtomicBool,
     pub fail_touch: AtomicBool,
+    pub fail_find: AtomicBool,
 }
 
 impl CountingStore {
@@ -58,6 +59,9 @@ impl TokenStore for CountingStore {
         id: Uuid,
     ) -> BoxFuture<'a, SpJwtResult<Option<AccessTokenRecord>>> {
         self.hit("find_access");
+        if self.fail_find.load(Ordering::SeqCst) {
+            return Box::pin(async { Err(SpJwtError::Store("find failed: secret detail".into())) });
+        }
         self.inner.find_access(id)
     }
     fn find_refresh<'a>(
