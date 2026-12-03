@@ -3,10 +3,12 @@
 
 mod challenge;
 mod memory;
+mod otp;
 mod records;
 mod store;
 
 pub use challenge::{ConfirmedFactorLookup, MfaChallenge, MfaChallengeBroker};
 pub use memory::MemoryMfaStore;
+pub use otp::OtpChallengeBroker;
 pub use records::{MfaChallengeRecord, MfaOtpRecord};
 pub use store::MfaStore;

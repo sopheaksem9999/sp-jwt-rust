@@ -87,3 +87,7 @@ required-features = ["mfa"]
 [[test]]
 name = "mfa_challenge"
 required-features = ["mfa"]
+
+[[test]]
+name = "mfa_otp"
+required-features = ["mfa"]
