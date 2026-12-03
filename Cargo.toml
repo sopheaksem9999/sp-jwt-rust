@@ -73,3 +73,4 @@ url = { version = "2", optional = true }
 [dev-dependencies]
 sp-jwt-rust = { path = ".", default-features = false, features = ["testing"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "time", "test-util"] }
+tempfile = "3"

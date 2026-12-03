@@ -6,19 +6,18 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use laravel::config::{Config, Env};
 use laravel::container::{Container, Registrar};
 use laravel::foundation::ServiceProvider;
-use uuid::Uuid;
 
 use crate::clock::{Clock, SystemClock};
 use crate::config::{AppEnv, SpJwtConfig, StoreKind};
 use crate::console::validate::{BoundServices, ValidationContext, validation_report};
 use crate::contracts::{SubjectResolver, TokenContextValidator};
-use crate::error::{BoxFuture, SpJwtError, SpJwtResult};
+use crate::error::{SpJwtError, SpJwtResult};
+use crate::events::{EventSink, LaravelEventSink};
 use crate::guards::{AccessTokenAuthenticator, JwtGuard};
+use crate::security::{HashKeyRepository, SecretHasher};
 use crate::signing::{ConfigSigningKeyRepository, SigningKey, SigningKeyRepository};
-use crate::store::{
-    AccessTokenRecord, IssuedRows, MemoryTokenStore, RefreshTokenRecord, RotateOutcome, TokenStore,
-};
-use crate::token::JwtCodec;
+use crate::store::{MemoryTokenStore, SqlTokenStore, TokenStore};
+use crate::token::{JwtCodec, TokenService};
 
 /// What a host injects into the provider (builder methods on [`SpJwtRustServiceProvider`]).
 #[derive(Clone, Default)]
@@ -28,6 +27,7 @@ pub struct SpJwtRegistry {
     validators: Vec<Arc<dyn TokenContextValidator>>,
     clock: Option<Arc<dyn Clock>>,
     authenticator: Option<Arc<dyn AccessTokenAuthenticator>>,
+    event_sink: Option<Arc<dyn EventSink>>,
     invocation: Option<Vec<OsString>>,
 }
 
@@ -39,6 +39,7 @@ impl std::fmt::Debug for SpJwtRegistry {
             .field("validators", &self.validators.len())
             .field("clock", &self.clock.is_some())
             .field("authenticator", &self.authenticator.is_some())
+            .field("event_sink", &self.event_sink.is_some())
             .finish()
     }
 }
@@ -76,11 +77,17 @@ impl SpJwtRustServiceProvider {
         Self::default()
     }
 
-    /// The persistent store (the SQL store of SPAPI-40, or a host's own).
+    /// The persistent store. Defaults to the SQL store over the application's database
+    /// connection when `SP_JWT_STORE=database` (the default), and to the in-memory store when
+    /// `memory`.
     #[must_use]
     pub fn with_token_store(mut self, store: Arc<dyn TokenStore>) -> Self {
         self.registry.token_store = Some(store);
         self
+    }
+
+    pub(crate) fn has_subject_resolver(&self) -> bool {
+        self.registry.resolver.is_some()
     }
 
     #[must_use]
@@ -102,11 +109,20 @@ impl SpJwtRustServiceProvider {
         self
     }
 
-    /// The component that validates a bearer token (`TokenService` in SPAPI-40; a stub in
-    /// tests). Without one the request guard fails closed.
+    /// Overrides the component that validates a bearer token. By default the provider binds its
+    /// own `TokenService` (when the hash key configuration is valid); a stub is for tests.
+    /// With no authenticator at all the request guard fails closed.
     #[must_use]
     pub fn with_authenticator(mut self, authenticator: Arc<dyn AccessTokenAuthenticator>) -> Self {
         self.registry.authenticator = Some(authenticator);
+        self
+    }
+
+    /// Where token events go. Defaults to [`LaravelEventSink`] (the application's event
+    /// dispatcher).
+    #[must_use]
+    pub fn with_event_sink(mut self, sink: Arc<dyn EventSink>) -> Self {
+        self.registry.event_sink = Some(sink);
         self
     }
 
@@ -139,58 +155,6 @@ fn is_bootstrap_invocation(args: &[OsString]) -> bool {
 /// first `register` call does any work.
 #[derive(Debug, Default)]
 struct RegistrationClaim(AtomicBool);
-
-/// Stands in for the database store until a host (or SPAPI-40) supplies one; `boot()` refuses
-/// to start with it, so these errors only surface if boot was skipped.
-struct UnconfiguredStore;
-
-fn unconfigured<T: Send + 'static>() -> BoxFuture<'static, SpJwtResult<T>> {
-    Box::pin(async { Err(SpJwtError::Store("no token store is configured".into())) })
-}
-
-impl TokenStore for UnconfiguredStore {
-    fn insert_pair<'a>(&'a self, _rows: IssuedRows) -> BoxFuture<'a, SpJwtResult<()>> {
-        unconfigured()
-    }
-    fn find_access<'a>(
-        &'a self,
-        _id: Uuid,
-    ) -> BoxFuture<'a, SpJwtResult<Option<AccessTokenRecord>>> {
-        unconfigured()
-    }
-    fn find_refresh<'a>(
-        &'a self,
-        _id: Uuid,
-    ) -> BoxFuture<'a, SpJwtResult<Option<RefreshTokenRecord>>> {
-        unconfigured()
-    }
-    fn rotate<'a>(
-        &'a self,
-        _old_id: Uuid,
-        _now: i64,
-        _next: IssuedRows,
-    ) -> BoxFuture<'a, SpJwtResult<RotateOutcome>> {
-        unconfigured()
-    }
-    fn touch_last_used<'a>(&'a self, _id: Uuid, _now: i64) -> BoxFuture<'a, SpJwtResult<()>> {
-        unconfigured()
-    }
-    fn revoke_session<'a>(&'a self, _id: Uuid, _now: i64) -> BoxFuture<'a, SpJwtResult<u64>> {
-        unconfigured()
-    }
-    fn revoke_subject<'a>(
-        &'a self,
-        _t: &'a str,
-        _i: &'a str,
-        _e: Option<Uuid>,
-        _now: i64,
-    ) -> BoxFuture<'a, SpJwtResult<u64>> {
-        unconfigured()
-    }
-    fn revoke_access<'a>(&'a self, _id: Uuid, _now: i64) -> BoxFuture<'a, SpJwtResult<()>> {
-        unconfigured()
-    }
-}
 
 /// Stands in when the key configuration is invalid; `boot()` refuses to start in that case, so
 /// these errors only surface if boot was skipped (fail closed: nothing signs or verifies).
@@ -248,7 +212,8 @@ impl ServiceProvider for SpJwtRustServiceProvider {
                 crate::http::register_jwks_route(route, repo, &keys_cfg);
             });
         }
-        app.instance(JwtCodec::new(keys.clone(), &config, clock.clone()));
+        let codec = Arc::new(JwtCodec::new(keys.clone(), &config, clock.clone()));
+        app.instance_as(codec.clone());
         app.instance_as(keys);
         let env = AppEnv::from_config(app.config());
         let mut bound = BoundServices::default();
@@ -261,9 +226,44 @@ impl ServiceProvider for SpJwtRustServiceProvider {
                 bound.insert("token_store");
                 Arc::new(MemoryTokenStore::default())
             }
-            (None, StoreKind::Database) => Arc::new(UnconfiguredStore),
+            (None, StoreKind::Database) => {
+                bound.insert("token_store");
+                Arc::new(SqlTokenStore::new(None))
+            }
         };
-        if self.registry.authenticator.is_some() {
+        // The token service needs a usable hash key; with an invalid hash key configuration
+        // nothing is bound (and `boot()` refuses to start, see `console::validate`).
+        if self.registry.resolver.is_some() {
+            bound.insert("subject_resolver");
+        }
+        let token_service = HashKeyRepository::new(&config.hash_keys)
+            .ok()
+            .map(Arc::new)
+            .map(|hash_keys| {
+                app.instance_as(hash_keys.clone());
+                let hasher = Arc::new(SecretHasher::new(hash_keys));
+                app.instance_as(hasher.clone());
+                let events: Arc<dyn EventSink> = self
+                    .registry
+                    .event_sink
+                    .clone()
+                    .unwrap_or_else(|| Arc::new(LaravelEventSink));
+                let mut service =
+                    TokenService::new(codec, store.clone(), hasher, clock.clone(), events, &config)
+                        .with_validators(self.registry.validators.clone());
+                if let Some(resolver) = &self.registry.resolver {
+                    service = service.with_resolver(resolver.clone());
+                }
+                let service = Arc::new(service);
+                app.instance_as(service.clone());
+                service
+            });
+        let authenticator: Option<Arc<dyn AccessTokenAuthenticator>> = self
+            .registry
+            .authenticator
+            .clone()
+            .or_else(|| token_service.map(|s| s as Arc<dyn AccessTokenAuthenticator>));
+        if authenticator.is_some() {
             bound.insert("authenticator");
         }
         let services = Arc::new(SpJwtServices {
@@ -272,7 +272,7 @@ impl ServiceProvider for SpJwtRustServiceProvider {
             store,
             resolver: self.registry.resolver.clone(),
             validators: self.registry.validators.clone(),
-            authenticator: self.registry.authenticator.clone(),
+            authenticator,
         });
 
         app.instance_as(services.clone());

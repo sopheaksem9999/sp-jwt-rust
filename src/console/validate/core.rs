@@ -46,6 +46,13 @@ pub(super) fn check(ctx: &ValidationContext, out: &mut Vec<ConfigIssue>) {
         }
     }
 
+    if !ctx.bound.contains("subject_resolver") {
+        out.push(ConfigIssue::error(
+            "subject_resolver",
+            "no subject resolver is registered; supply one with with_subject_resolver (refresh needs it to find the account)",
+        ));
+    }
+
     match ctx.store_kind {
         StoreKind::Memory => {
             if !ctx.env.allows_memory_store() {

@@ -5,7 +5,7 @@ use std::sync::Arc;
 use laravel::foundation::ApplicationBuilder;
 use laravel::testing::prelude::*;
 use sp_jwt_rust::contracts::SubjectResolver;
-use sp_jwt_rust::testing::{TEST_ENV, test_app, test_builder};
+use sp_jwt_rust::testing::{TEST_ENV, bare_builder, test_app, test_builder};
 use sp_jwt_rust::{
     AppEnv, FixedClock, MemoryTokenStore, SpJwtConfig, SpJwtRustServiceProvider, SpJwtServices,
     TokenStore,
@@ -19,8 +19,9 @@ fn create() -> Application {
 async fn provider_binds_services_and_config(app: Application) {
     let services = app.resolve::<SpJwtServices>().await;
     assert_eq!(services.config.guard, "api");
-    assert!(services.authenticator.is_none());
-    assert!(services.resolver.is_none());
+    // the provider binds its own TokenService as the authenticator
+    assert!(services.authenticator.is_some());
+    assert!(services.resolver.is_some()); // the harness default
     assert!(services.validators.is_empty());
     assert!(app.config().get::<SpJwtConfig>().is_some());
     // Debug never prints configured secrets
@@ -243,15 +244,104 @@ fn database_store_without_host_store() -> ApplicationBuilder {
 }
 
 #[laravel::test]
-async fn database_store_without_a_host_store_fails_boot_with_a_clear_message() {
-    let err = database_store_without_host_store()
+async fn database_store_without_a_host_store_binds_the_sql_store_and_boots() {
+    let app = database_store_without_host_store().create();
+    app.boot().await.expect("the SQL store is the default");
+    let bound = app.resolve::<sp_jwt_rust::BoundServices>().await;
+    assert!(bound.contains("token_store"));
+    assert!(bound.contains("authenticator"));
+}
+
+#[laravel::test(app = create)]
+async fn provider_binds_a_token_service_hasher_and_hash_keys(app: Application) {
+    use sp_jwt_rust::{AccessTokenAuthenticator, HashKeyRepository, SecretHasher, TokenService};
+    let service = app.resolve::<TokenService>().await;
+    let hasher = app.resolve::<SecretHasher>().await;
+    let keys = app.resolve::<HashKeyRepository>().await;
+    assert_eq!(keys.active().id, "default");
+    assert!(hasher.hash("x").hash.len() == 64);
+    // the TokenService is what the request guard calls
+    let services = app.resolve::<SpJwtServices>().await;
+    let authenticator = services.authenticator.as_ref().expect("bound");
+    assert_eq!(
+        authenticator.authenticate("not-a-jwt").await,
+        Err(sp_jwt_rust::SpJwtError::Unauthenticated)
+    );
+    assert!(format!("{service:?}").contains("TokenService"));
+    let _: &dyn AccessTokenAuthenticator = &*service;
+}
+
+struct HostAuthenticator;
+
+impl sp_jwt_rust::AccessTokenAuthenticator for HostAuthenticator {
+    fn authenticate<'a>(
+        &'a self,
+        _bearer: &'a str,
+    ) -> sp_jwt_rust::BoxFuture<'a, sp_jwt_rust::SpJwtResult<sp_jwt_rust::JwtPrincipal>> {
+        Box::pin(async { Err(sp_jwt_rust::SpJwtError::Forbidden) })
+    }
+}
+
+#[laravel::test]
+async fn a_host_authenticator_wins_over_the_default_token_service() {
+    let app = test_builder(
+        SpJwtRustServiceProvider::new().with_authenticator(Arc::new(HostAuthenticator)),
+    )
+    .create();
+    let services = app.resolve::<SpJwtServices>().await;
+    assert_eq!(
+        services
+            .authenticator
+            .as_ref()
+            .expect("bound")
+            .authenticate("x")
+            .await,
+        Err(sp_jwt_rust::SpJwtError::Forbidden)
+    );
+}
+
+#[laravel::test]
+async fn an_invalid_hash_key_fails_boot_closed_naming_the_key_only() {
+    let err = test_builder(SpJwtRustServiceProvider::new())
+        .with_envs([("SP_JWT_REFRESH_HASH_KEY", "too-short-LEAKCHECK")])
         .create()
         .boot()
         .await
         .expect_err("boot must fail closed")
         .to_string();
-    assert!(err.contains("SpJwtRustServiceProvider"));
-    assert!(err.contains("store"));
+    assert!(err.contains("hash_keys.items.<active_id>.key"));
+    assert!(!err.contains("LEAKCHECK"));
+}
+
+#[test]
+fn an_invalid_hash_key_error_never_echoes_the_value() {
+    use sp_jwt_rust::{HashKeyRepository, Secret, SpHashKeyItemConfig};
+    let mut cfg = sp_jwt_rust::testing::test_config(sp_jwt_rust::SpAlgorithm::Rs256);
+    cfg.hash_keys.items.insert(
+        "default".into(),
+        SpHashKeyItemConfig {
+            state: "active".into(),
+            key: Some(Secret::new("too-short-LEAKCHECK")),
+        },
+    );
+    let err = HashKeyRepository::new(&cfg.hash_keys)
+        .unwrap_err()
+        .to_string();
+    assert!(!err.contains("LEAKCHECK"));
+}
+
+#[laravel::test]
+async fn token_events_go_to_the_configured_sink() {
+    use sp_jwt_rust::testing::TestSubject;
+    use sp_jwt_rust::{RecordingEventSink, SpJwtEvent, TokenContext, TokenService};
+    let sink = Arc::new(RecordingEventSink::new());
+    let app = test_builder(SpJwtRustServiceProvider::new().with_event_sink(sink.clone())).create();
+    let service = app.resolve::<TokenService>().await;
+    service
+        .issue_token_pair(&TestSubject::new("1"), TokenContext::new().unwrap())
+        .await
+        .unwrap();
+    assert!(matches!(sink.events()[0], SpJwtEvent::TokenIssued { .. }));
 }
 
 fn added_twice() -> Application {
@@ -412,4 +502,38 @@ async fn foreign_keys_cascade_and_null_on_delete_and_a_second_migrate_is_a_no_op
         .await
         .unwrap();
     assert_eq!(count("sp_jwt_refresh_tokens").await, 0);
+}
+
+#[laravel::test]
+async fn boot_refuses_a_configuration_without_a_subject_resolver() {
+    let err = bare_builder(SpJwtRustServiceProvider::new())
+        .create()
+        .boot()
+        .await
+        .expect_err("a missing subject resolver must fail boot closed")
+        .to_string();
+    assert!(err.contains("subject_resolver"), "{err}");
+}
+
+#[laravel::test]
+async fn bootstrap_commands_still_boot_without_a_subject_resolver() {
+    let app = bare_builder(
+        SpJwtRustServiceProvider::new().with_invocation(vec!["app".into(), "sp-jwt:keys".into()]),
+    )
+    .create();
+    app.boot()
+        .await
+        .expect("keys bootstrap bypasses validation");
+}
+
+#[laravel::test]
+async fn a_bound_subject_resolver_boots() {
+    let app = bare_builder(
+        SpJwtRustServiceProvider::new()
+            .with_subject_resolver(Arc::new(sp_jwt_rust::testing::StaticSubjectResolver::new())),
+    )
+    .create();
+    app.boot().await.expect("resolver bound");
+    let bound = app.resolve::<sp_jwt_rust::BoundServices>().await;
+    assert!(bound.contains("subject_resolver"));
 }

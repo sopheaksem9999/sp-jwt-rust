@@ -6,10 +6,12 @@ pub mod config;
 pub mod console;
 pub mod contracts;
 pub mod error;
+pub mod events;
 pub mod guards;
 pub mod http;
 pub mod provider;
 pub mod secret;
+pub mod security;
 pub mod signing;
 pub mod store;
 #[cfg(any(test, feature = "testing"))]
@@ -34,19 +36,27 @@ pub use contracts::{
     TokenContextValidator, validate_scopes,
 };
 pub use error::{BoxFuture, SpJwtError, SpJwtResult};
+#[cfg(any(test, feature = "testing"))]
+pub use events::RecordingEventSink;
+pub use events::{EventSink, LaravelEventSink, NullEventSink, SpJwtEvent};
 pub use guards::{AccessTokenAuthenticator, JwtGuard, bearer_token, jwt_request_guard};
 #[cfg(feature = "jwks")]
 pub use http::register_jwks_route;
 pub use provider::{SpJwtRegistry, SpJwtRustServiceProvider, SpJwtServices};
 pub use secret::Secret;
+pub use security::{HashKey, HashKeyRepository, HashKeyState, HashedSecret, SecretHasher};
 #[cfg(feature = "jwks")]
 pub use signing::JwksFormatter;
 pub use signing::{
     ConfigSigningKeyRepository, GeneratedKeyPair, KeyState, SigningKey, SigningKeyRepository,
     SpAlgorithm, generate_pair,
 };
-pub use token::{AccessClaims, JwtCodec, NewAccessClaims, TokenSubject};
+pub use token::{
+    AccessClaims, DeviceHistory, JwtCodec, LastUsedThrottle, NewAccessClaims, RefreshTokenString,
+    TokenPair, TokenService, TokenSubject,
+};
 
 pub use store::{
-    AccessTokenRecord, IssuedRows, MemoryTokenStore, RefreshTokenRecord, RotateOutcome, TokenStore,
+    AccessTokenRecord, Dialect, IssuedRows, MemoryTokenStore, RefreshTokenRecord, RotateOutcome,
+    SqlTokenStore, TokenStore,
 };
