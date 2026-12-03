@@ -162,3 +162,7 @@ required-features = ["first-factor-otp"]
 [[test]]
 name = "ffotp_contract"
 required-features = ["first-factor-otp"]
+
+[[test]]
+name = "ffotp_review"
+required-features = ["first-factor-otp"]

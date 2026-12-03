@@ -293,6 +293,9 @@ impl FirstFactorOtpBroker {
         }
         self.events
             .dispatch(SpJwtEvent::FirstFactorOtpVerified { otp_id: id });
+        // Nothing is pending any more: the next sign-in must not wait out a cooldown (the send
+        // counts per destination and per IP keep counting).
+        let _ = self.policy.clear_cooldown(&dest, &row.purpose).await;
 
         let resolver_error =
             |_: SpJwtError| SpJwtError::Store("first-factor user resolver failed".into());

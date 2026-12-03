@@ -117,20 +117,41 @@ impl FirstFactorOtpRatePolicy {
         {
             specs.push(self.spec(Some(project), 0, "send:sms:project".to_owned()));
         }
-        if self.cfg.resend_cooldown_seconds > 0 {
-            // Keyed by one HMAC over destination and purpose: constant length.
-            let scope = self
-                .hasher
-                .hash(&format!("{}\0{purpose}", dest.normalized))
-                .hash;
+        if let Some(key) = self.cooldown_key(&dest.normalized, &dest.channel, purpose) {
             specs.push(LimitSpec {
-                key: format!("{PREFIX}send:cooldown:{}:{scope}", dest.channel),
+                key,
                 max: 1,
                 decay_secs: seconds(self.cfg.resend_cooldown_seconds),
             });
         }
         let now = self.clock.now_unix();
         self.store.reserve(&specs, now).await?.map_err(limited)
+    }
+
+    /// The cooldown bucket key of a destination and purpose, `None` when no cooldown is set.
+    fn cooldown_key(&self, dest_normalized: &str, channel: &str, purpose: &str) -> Option<String> {
+        (self.cfg.resend_cooldown_seconds > 0).then(|| {
+            let scope = self
+                .hasher
+                .hash(&format!("{dest_normalized}\0{purpose}"))
+                .hash;
+            format!("{PREFIX}send:cooldown:{channel}:{scope}")
+        })
+    }
+
+    /// Ends the resend cooldown of a destination and purpose (a code was consumed, so nothing
+    /// is pending and the next sign-in must not wait). The per-destination and per-IP send
+    /// counts are untouched.
+    pub async fn clear_cooldown(&self, dest: &OtpDestination, purpose: &str) -> SpJwtResult<()> {
+        let Some(key) = self.cooldown_key(&dest.normalized, &dest.channel, purpose) else {
+            return Ok(());
+        };
+        let reservation = RateReservation {
+            keys: vec![(key, seconds(self.cfg.resend_cooldown_seconds))],
+        };
+        self.store
+            .release(&reservation, self.clock.now_unix())
+            .await
     }
 
     pub async fn release_send(&self, r: RateReservation) -> SpJwtResult<()> {
