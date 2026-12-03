@@ -57,7 +57,7 @@ impl LaravelPayloadCipher {
         let mut buffer = plaintext.expose().as_bytes().to_vec();
         let tag = self
             .cipher
-            .encrypt_in_place_detached(Nonce::from_slice(&iv), b"", &mut buffer)
+            .encrypt_in_place_detached(&Nonce::from(iv), b"", &mut buffer)
             .map_err(|_| SpJwtError::Crypto("payload could not be encrypted".into()))?;
         let payload = json!({
             "iv": STANDARD.encode(iv),
@@ -86,19 +86,14 @@ impl LaravelPayloadCipher {
                 .and_then(|text| STANDARD.decode(text).ok())
                 .ok_or_else(decrypt_error)
         };
-        let iv = decode("iv")?;
-        let tag = decode("tag")?;
+        let iv: [u8; IV_BYTES] = decode("iv")?.try_into().map_err(|_| decrypt_error())?;
+        let tag: [u8; TAG_BYTES] = decode("tag")?.try_into().map_err(|_| decrypt_error())?;
         let mut buffer = decode("value")?;
-        if iv.len() != IV_BYTES || tag.len() != TAG_BYTES || buffer.is_empty() {
+        if buffer.is_empty() {
             return Err(decrypt_error());
         }
         self.cipher
-            .decrypt_in_place_detached(
-                Nonce::from_slice(&iv),
-                b"",
-                &mut buffer,
-                Tag::from_slice(&tag),
-            )
+            .decrypt_in_place_detached(&Nonce::from(iv), b"", &mut buffer, &Tag::from(tag))
             .map_err(|_| decrypt_error())?;
         String::from_utf8(buffer)
             .map(Secret::new)
