@@ -3,26 +3,36 @@ pub const CRATE_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub mod clock;
 pub mod config;
+pub mod console;
 pub mod contracts;
 pub mod error;
+pub mod guards;
+pub mod provider;
 pub mod secret;
 pub mod store;
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;
 
 pub use clock::{Clock, FixedClock, SystemClock};
 pub use config::{
     AppEnv, ConfigIssue, RefreshTransport, ResponseEnvelopeMode, ReuseDetection, Severity,
     SpApiKeysConfig, SpCsrfConfig, SpDevicesConfig, SpEmailVerificationConfig,
     SpExternalIdentitiesConfig, SpFirstFactorLimitsConfig, SpFirstFactorOtpConfig,
-    SpFirstFactorTemplatesConfig, SpHashKeysConfig, SpJwtConfig, SpKeysConfig, SpLimitPolicy,
-    SpMfaConfig, SpMfaOtpConfig, SpMfaTotpConfig, SpOauthDeviceConfig, SpOauthServerConfig,
-    SpOauthTokenExchangeConfig, SpPasswordResetConfig, SpRefreshCookieConfig,
-    SpSessionRoutesConfig, SpTokenEndpointsConfig, StoreKind,
+    SpFirstFactorTemplatesConfig, SpHashKeyItemConfig, SpHashKeysConfig, SpJwtConfig,
+    SpKeyItemConfig, SpKeysConfig, SpLimitPolicy, SpMfaConfig, SpMfaOtpConfig, SpMfaTotpConfig,
+    SpOauthDeviceConfig, SpOauthServerConfig, SpOauthTokenExchangeConfig, SpPasswordResetConfig,
+    SpRefreshCookieConfig, SpSessionRoutesConfig, SpTokenEndpointsConfig, StoreKind,
+};
+pub use console::validate::{
+    BoundServices, ValidationContext, ValidationReport, validation_report,
 };
 pub use contracts::{
     JwtPrincipal, JwtSubject, RESERVED_CLAIMS, SubjectResolver, TokenContext,
     TokenContextValidator, validate_scopes,
 };
 pub use error::{BoxFuture, SpJwtError, SpJwtResult};
+pub use guards::{AccessTokenAuthenticator, JwtGuard, bearer_token, jwt_request_guard};
+pub use provider::{SpJwtRegistry, SpJwtRustServiceProvider, SpJwtServices};
 pub use secret::Secret;
 pub use store::{
     AccessTokenRecord, IssuedRows, MemoryTokenStore, RefreshTokenRecord, RotateOutcome, TokenStore,
