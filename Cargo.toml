@@ -203,3 +203,8 @@ required-features = ["sessions"]
 [[test]]
 name = "session_sql_live_databases"
 required-features = ["sessions"]
+
+# SPAPI-45 (account security, API keys, Phase 2 gate).
+[[test]]
+name = "account_store"
+required-features = ["account"]
