@@ -219,9 +219,11 @@ impl FirstFactorOtpBroker {
     /// attempt. Order: per-IP limit, attempt reservation, constant-time comparison, single-use
     /// consumption, then the user is resolved or created and the tokens are issued.
     ///
-    /// Without a `dest` the resolver receives the code's channel and masked destination and an
-    /// empty address (the address is stored only as a hash), as in the PHP package; a host
-    /// that signs users in by address must send `destination` and `channel` with `verify`.
+    /// `dest` is required (`InvalidInput { field: "destination" }`, answered before any
+    /// attempt is spent or the code consumed): the address is stored only as a hash, so the
+    /// resolver can learn it from the request alone and must never be handed an empty one.
+    /// (The PHP package resolved without it; a client that signs in by code must send
+    /// `destination` and `channel` with `verify`.)
     pub async fn verify(
         &self,
         otp_id: &str,
@@ -230,6 +232,11 @@ impl FirstFactorOtpBroker {
         ip: Option<&str>,
     ) -> SpJwtResult<FirstFactorVerification> {
         self.policy.hit_verify(ip).await?;
+        // Only a hash of the address is stored, so the resolver can learn the address only from
+        // the request. Without it nothing is spent: no attempt, no consumed code.
+        let Some(dest) = dest else {
+            return Err(invalid("destination"));
+        };
         let fail = || {
             // Comparable work whichever check refused the request.
             self.hasher.dummy_verify();
@@ -247,12 +254,11 @@ impl FirstFactorOtpBroker {
         let Some(row) = self.store.find(id).await? else {
             return Err(fail());
         };
-        if let Some(dest) = &dest
-            && !(self.hasher.verify(
-                &dest.normalized,
-                &row.destination_hash,
-                Some(&row.hash_key_id),
-            ) && row.channel == dest.channel)
+        if !(self.hasher.verify(
+            &dest.normalized,
+            &row.destination_hash,
+            Some(&row.hash_key_id),
+        ) && row.channel == dest.channel)
         {
             return Err(invalid("challenge_destination"));
         }
@@ -288,12 +294,6 @@ impl FirstFactorOtpBroker {
         self.events
             .dispatch(SpJwtEvent::FirstFactorOtpVerified { otp_id: id });
 
-        let dest = dest.unwrap_or_else(|| OtpDestination {
-            channel: row.channel.clone(),
-            normalized: String::new(),
-            masked: row.destination_masked.clone(),
-            locale: None,
-        });
         let resolver_error =
             |_: SpJwtError| SpJwtError::Store("first-factor user resolver failed".into());
         let subject = match self

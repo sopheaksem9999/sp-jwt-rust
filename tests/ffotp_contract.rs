@@ -57,7 +57,8 @@ async fn a_wrong_code_is_401_and_the_disabled_prefix_is_404(app: Application) {
         .to_owned();
     let res = app
         .post("/otp/verify")
-        .json(json!({ "otp_id": otp_id, "code": "000000" }))
+        .json(json!({ "otp_id": otp_id, "code": "000000",
+                       "destination": CONTRACT_OTP_DESTINATION, "channel": "email" }))
         .await;
     res.assert_unauthorized();
     for path in ["request", "resend", "verify"] {

@@ -172,7 +172,7 @@ async fn correct_code_after_lock_is_refused_and_correct_code_on_fifth_attempt_su
     let (otp_id, code) = sent(&r).await;
     for _ in 0..5 {
         r.broker
-            .verify(&otp_id, &wrong(&code), None, IP)
+            .verify(&otp_id, &wrong(&code), Some(FfRig::dest()), IP)
             .await
             .unwrap_err();
     }
@@ -197,7 +197,7 @@ async fn correct_code_after_lock_is_refused_and_correct_code_on_fifth_attempt_su
     let (otp_id, code) = sent(&r).await;
     for _ in 0..4 {
         r.broker
-            .verify(&otp_id, &wrong(&code), None, IP)
+            .verify(&otp_id, &wrong(&code), Some(FfRig::dest()), IP)
             .await
             .unwrap_err();
     }
@@ -213,7 +213,7 @@ async fn guesses_do_not_reset_across_resend() {
     let (first, code) = sent(&r).await;
     for _ in 0..4 {
         r.broker
-            .verify(&first, &wrong(&code), None, IP)
+            .verify(&first, &wrong(&code), Some(FfRig::dest()), IP)
             .await
             .unwrap_err();
     }
@@ -230,7 +230,7 @@ async fn guesses_do_not_reset_across_resend() {
     );
     // only one guess is left on the new code
     r.broker
-        .verify(&second_id, &wrong(&second_code), None, IP)
+        .verify(&second_id, &wrong(&second_code), Some(FfRig::dest()), IP)
         .await
         .unwrap_err();
     assert_eq!(
@@ -259,24 +259,35 @@ async fn expired_unknown_verified_and_malformed_otp_ids_return_the_same_unauthen
     r.clock.advance(300);
     let before = r.hasher.dummy_verify_count();
     let errors = [
-        r.broker.verify(&otp_id, &code, None, IP).await.unwrap_err(), // already verified
         r.broker
-            .verify(&expired_id, &expired_code, None, IP)
+            .verify(&otp_id, &code, Some(FfRig::dest()), IP)
+            .await
+            .unwrap_err(), // already verified
+        r.broker
+            .verify(&expired_id, &expired_code, Some(FfRig::dest()), IP)
             .await
             .unwrap_err(), // expired
         r.broker
-            .verify(&id(5).to_string(), "123456", None, IP)
+            .verify(&id(5).to_string(), "123456", Some(FfRig::dest()), IP)
             .await
             .unwrap_err(), // unknown
         r.broker
-            .verify("not-a-uuid", "123456", None, IP)
+            .verify("not-a-uuid", "123456", Some(FfRig::dest()), IP)
             .await
             .unwrap_err(), // malformed id
         r.broker
-            .verify(&format!("urn:uuid:{}", Uuid::nil()), "123456", None, IP)
+            .verify(
+                &format!("urn:uuid:{}", Uuid::nil()),
+                "123456",
+                Some(FfRig::dest()),
+                IP,
+            )
             .await
             .unwrap_err(),
-        r.broker.verify("", "", None, IP).await.unwrap_err(),
+        r.broker
+            .verify("", "", Some(FfRig::dest()), IP)
+            .await
+            .unwrap_err(),
     ];
     for error in &errors {
         assert_eq!(error, &SpJwtError::Unauthenticated);
@@ -342,19 +353,32 @@ async fn destination_mismatch_is_invalid_input_422_and_does_not_burn_an_attempt(
 }
 
 #[tokio::test]
-async fn verify_without_destination_passes_the_masked_destination_and_no_address_to_the_resolver() {
-    // Like PHP: the address is stored hashed, so a verify without it cannot name the user;
-    // a custom resolver sees the channel and the masked form only.
+async fn verify_without_a_destination_is_422_before_anything_is_spent() {
+    // Only a hash of the address is stored: the resolver must never see an empty address, and
+    // the code must stay usable for a request that names its destination.
     let r = rig();
     let (otp_id, code) = sent(&r).await;
-    let v = r.broker.verify(&otp_id, &code, None, IP).await.unwrap();
-    assert!(v.subject.jwt_subject_id().starts_with("10"));
-    let users = r.resolver.users.lock().unwrap().clone();
-    assert_eq!(
-        users,
-        vec![(String::new(), "100".to_owned())],
-        "no address reached the resolver"
-    );
+    for _ in 0..10 {
+        let error = r.broker.verify(&otp_id, &code, None, IP).await.unwrap_err();
+        assert!(matches!(
+            error,
+            SpJwtError::InvalidInput {
+                field: "destination"
+            }
+        ));
+    }
+    assert_eq!(r.resolver.resolves.load(Ordering::SeqCst), 0);
+    let row = r
+        .store
+        .find(Uuid::parse_str(&otp_id).unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!((row.attempts, row.verified_at), (0, None));
+    r.broker
+        .verify(&otp_id, &code, Some(FfRig::dest()), IP)
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
@@ -434,7 +458,11 @@ async fn one_hundred_parallel_wrong_codes_cause_at_most_five_comparisons() {
         let tasks: Vec<_> = (0..100)
             .map(|_| {
                 let (r, otp_id, bad) = (r.clone(), otp_id.clone(), bad.clone());
-                tokio::spawn(async move { r.broker.verify(&otp_id, &bad, None, None).await })
+                tokio::spawn(async move {
+                    r.broker
+                        .verify(&otp_id, &bad, Some(FfRig::dest()), None)
+                        .await
+                })
             })
             .collect();
         for t in tasks {
@@ -446,7 +474,12 @@ async fn one_hundred_parallel_wrong_codes_cause_at_most_five_comparisons() {
             "at most max_attempts comparisons ran"
         );
         // and the right code is now refused
-        assert!(r.broker.verify(&otp_id, &code, None, None).await.is_err());
+        assert!(
+            r.broker
+                .verify(&otp_id, &code, Some(FfRig::dest()), None)
+                .await
+                .is_err()
+        );
     }
 }
 
@@ -522,7 +555,7 @@ async fn verify_per_ip_limit_thirty_then_rate_limited() {
     let (otp_id, code) = sent(&r).await;
     for _ in 0..3 {
         r.broker
-            .verify(&otp_id, &wrong(&code), None, IP)
+            .verify(&otp_id, &wrong(&code), Some(FfRig::dest()), IP)
             .await
             .unwrap_err();
     }

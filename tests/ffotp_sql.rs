@@ -143,7 +143,7 @@ async fn broker_request_then_verify_round_trips_through_sql(app: Application) {
     let wrong = if code == "000000" { "111111" } else { "000000" };
     assert!(matches!(
         r.broker
-            .verify(&sent.otp_id.to_string(), wrong, None, None)
+            .verify(&sent.otp_id.to_string(), wrong, Some(FfRig::dest()), None)
             .await,
         Err(SpJwtError::Unauthenticated)
     ));

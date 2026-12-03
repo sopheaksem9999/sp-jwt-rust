@@ -116,7 +116,8 @@ async fn request(app: &Application, dest: &str) -> TestResponse {
 
 async fn verify_with(app: &Application, otp_id: &str, code: &str) -> TestResponse {
     app.post("/otp/verify")
-        .json(json!({ "otp_id": otp_id, "code": code }))
+        .json(json!({ "otp_id": otp_id, "code": code,
+                       "destination": "ann@example.test", "channel": "email" }))
         .await
 }
 
@@ -442,15 +443,23 @@ async fn sender_message_text_never_appears_in_any_response(app: Application) {
 }
 
 #[laravel::test(app = app)]
-async fn verify_ignores_a_destination_sent_without_a_channel(app: Application) {
+async fn verify_without_destination_and_channel_is_422_and_spends_nothing(app: Application) {
     let id = request(&app, "ann@example.test").await.json()["otp_id"]
         .as_str()
         .unwrap()
         .to_owned();
-    let res = app
-        .post("/otp/verify")
-        .json(json!({ "otp_id": id, "code": handles().sender.last_code(),
-                       "destination": "someone-else@example.test" }))
-        .await;
-    res.assert_ok();
+    let code = handles().sender.last_code();
+    for body in [
+        json!({ "otp_id": id, "code": code }),
+        json!({ "otp_id": id, "code": code, "destination": "ann@example.test" }),
+    ] {
+        let res = app.post("/otp/verify").json(body).await;
+        assert_eq!(res.status().as_u16(), 422);
+        assert_eq!(
+            res.json(),
+            json!({ "message": "Destination is not valid." })
+        );
+    }
+    assert_eq!(handles().resolver.resolves.load(Ordering::SeqCst), 0);
+    verify_with(&app, &id, &code).await.assert_ok();
 }
