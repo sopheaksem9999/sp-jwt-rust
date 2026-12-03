@@ -224,3 +224,7 @@ required-features = ["api-keys"]
 [[test]]
 name = "api_key_rotate_revoke"
 required-features = ["api-keys"]
+
+[[test]]
+name = "api_key_middleware"
+required-features = ["api-keys"]

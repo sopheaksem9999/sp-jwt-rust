@@ -35,7 +35,7 @@ use crate::http::failure_body;
 use crate::provider::SpJwtServices;
 
 /// The package services of the running application. A missing registration is a fixed `500`.
-async fn services_of(request: &mut Request) -> Result<Arc<SpJwtServices>, Response> {
+pub(super) async fn services_of(request: &mut Request) -> Result<Arc<SpJwtServices>, Response> {
     match laravel::http::__extract::<Inject<SpJwtServices>>(request).await {
         Ok(services) => Ok(services.into()),
         Err(_) => Err(plain(500, "Server Error.")),
@@ -52,7 +52,7 @@ fn plain(status: u16, message: &str) -> Response {
     .with_status(status)
 }
 
-fn failure(services: &SpJwtServices, status: u16, message: &str) -> Response {
+pub(super) fn failure(services: &SpJwtServices, status: u16, message: &str) -> Response {
     let body: Value = failure_body(
         &services.config.token_endpoints.response_envelope,
         status,

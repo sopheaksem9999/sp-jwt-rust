@@ -15,6 +15,8 @@ use crate::error::{SpJwtError, SpJwtResult};
 use crate::events::{EventSink, LaravelEventSink};
 use crate::guards::{AccessTokenAuthenticator, JwtGuard};
 use crate::http::{EnvelopeRegistry, NamedMiddleware, ResponseEnvelope};
+#[cfg(feature = "api-keys")]
+use crate::modules::api_keys::{ApiKeyService, ApiKeyStore, MemoryApiKeyStore};
 #[cfg(feature = "first-factor-otp")]
 use crate::modules::first_factor::{
     DefaultFirstFactorUserResolver, FirstFactorOtpBroker, FirstFactorOtpRatePolicy,
@@ -69,6 +71,8 @@ pub struct SpJwtRegistry {
     first_factor_serializer: Option<Arc<dyn FirstFactorUserSerializer>>,
     #[cfg(feature = "first-factor-otp")]
     rate_limit_store: Option<Arc<dyn RateLimitStore>>,
+    #[cfg(feature = "api-keys")]
+    api_key_store: Option<Arc<dyn ApiKeyStore>>,
 }
 
 impl std::fmt::Debug for SpJwtRegistry {
@@ -109,6 +113,10 @@ pub struct SpJwtServices {
     /// wired (a store, a user resolver and an OTP sender, or `test_mode` outside production).
     #[cfg(feature = "first-factor-otp")]
     pub first_factor: Option<Arc<FirstFactorOtpBroker>>,
+    /// The API key service, when `api_keys.enabled` and a store is available (the host's
+    /// `with_api_key_store`, or the memory store for `SP_JWT_STORE=memory`).
+    #[cfg(feature = "api-keys")]
+    pub api_keys: Option<Arc<ApiKeyService>>,
 }
 
 impl std::fmt::Debug for SpJwtServices {
@@ -297,6 +305,15 @@ impl SpJwtRustServiceProvider {
     #[must_use]
     pub fn with_rate_limit_store(mut self, store: Arc<dyn RateLimitStore>) -> Self {
         self.registry.rate_limit_store = Some(store);
+        self
+    }
+
+    /// Where API keys are stored. Defaults to the in-memory store when `SP_JWT_STORE=memory`
+    /// (tests and local use only).
+    #[cfg(feature = "api-keys")]
+    #[must_use]
+    pub fn with_api_key_store(mut self, store: Arc<dyn ApiKeyStore>) -> Self {
+        self.registry.api_key_store = Some(store);
         self
     }
 
@@ -597,6 +614,12 @@ impl ServiceProvider for SpJwtRustServiceProvider {
                 bound.insert("rate_limit_store");
             }
         }
+        #[cfg(feature = "api-keys")]
+        if self.registry.api_key_store.is_some() {
+            bound.insert("api_key_store");
+        }
+        #[cfg(feature = "api-keys")]
+        let mut api_keys: Option<Arc<ApiKeyService>> = None;
         let events: Arc<dyn EventSink> = self
             .registry
             .event_sink
@@ -610,6 +633,30 @@ impl ServiceProvider for SpJwtRustServiceProvider {
                 let hasher = Arc::new(SecretHasher::new(hash_keys));
                 app.instance_as(hasher.clone());
                 let events = events.clone();
+                #[cfg(feature = "api-keys")]
+                if config.api_keys.enabled {
+                    let api_store: Option<Arc<dyn ApiKeyStore>> =
+                        match (&self.registry.api_key_store, config.store) {
+                            (Some(store), _) => Some(store.clone()),
+                            (None, StoreKind::Memory) => {
+                                bound.insert("api_key_store");
+                                Some(Arc::new(MemoryApiKeyStore::new(10_000)))
+                            }
+                            (None, StoreKind::Database) => None,
+                        };
+                    if let Some(api_store) = api_store {
+                        let service = Arc::new(ApiKeyService::new(
+                            api_store,
+                            hasher.clone(),
+                            clock.clone(),
+                            events.clone(),
+                            config.api_keys.clone(),
+                            config.last_used_interval_minutes,
+                        ));
+                        app.instance_as(service.clone());
+                        api_keys = Some(service);
+                    }
+                }
                 #[cfg(feature = "mfa")]
                 {
                     mfa_services = self.build_mfa(&config, &hasher, &clock, &events);
@@ -688,6 +735,8 @@ impl ServiceProvider for SpJwtRustServiceProvider {
             mfa: mfa_services,
             #[cfg(feature = "first-factor-otp")]
             first_factor,
+            #[cfg(feature = "api-keys")]
+            api_keys,
         });
 
         #[cfg(feature = "first-factor-otp")]
