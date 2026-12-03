@@ -43,9 +43,13 @@ fn hmac_hex(key: &[u8], message: &[u8]) -> String {
         return String::new();
     };
     mac.update(message);
-    let digest = mac.finalize().into_bytes();
-    let mut out = String::with_capacity(64);
-    for byte in digest {
+    to_hex(&mac.finalize().into_bytes())
+}
+
+/// Lowercase hex.
+pub(crate) fn to_hex(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
         let _ = write!(out, "{byte:02x}");
     }
     out

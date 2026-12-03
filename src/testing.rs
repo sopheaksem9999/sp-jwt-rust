@@ -2,11 +2,23 @@
 //! Test harness (feature `testing`, never for production): an application with the provider,
 //! the in-memory store and a valid test configuration.
 
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
 use laravel::foundation::{Application, ApplicationBuilder};
+use serde_json::{Map, Value};
 
 use crate::SpJwtRustServiceProvider;
-use crate::config::{SpJwtConfig, SpKeyItemConfig};
-use crate::signing::SpAlgorithm;
+use crate::clock::Clock;
+use crate::config::{SpHashKeyItemConfig, SpJwtConfig, SpKeyItemConfig};
+use crate::contracts::{JwtSubject, SubjectResolver};
+use crate::error::{BoxFuture, SpJwtResult};
+use crate::events::{EventSink, NullEventSink};
+use crate::secret::Secret;
+use crate::security::{HashKeyRepository, SecretHasher};
+use crate::signing::{ConfigSigningKeyRepository, SpAlgorithm};
+use crate::store::TokenStore;
+use crate::token::{JwtCodec, TokenService};
 
 /// Directory of the committed, test-only key fixtures (`tests/fixtures/keys`).
 pub const TEST_KEY_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/keys");
@@ -85,7 +97,126 @@ pub fn test_config(algorithm: SpAlgorithm) -> SpJwtConfig {
         .items
         .insert("test-key".to_owned(), test_keys(algorithm).item("active"));
     cfg.issuer = Some("https://issuer.test".to_owned());
+    cfg.hash_keys.active_id = "default".to_owned();
+    cfg.hash_keys.items.insert(
+        "default".to_owned(),
+        SpHashKeyItemConfig {
+            state: "active".to_owned(),
+            key: Some(Secret::new(TEST_HASH_KEY)),
+        },
+    );
     cfg
+}
+
+/// The test-only refresh-token HMAC key (also in [`TEST_ENV`]).
+pub const TEST_HASH_KEY: &str = "test-only-hash-key-0123456789abcdef0123456789abcdef";
+
+/// A [`TokenService`] over `store` with `cfg` (test keys, hash key from `cfg`) and `events`.
+/// Panics on an invalid test configuration.
+pub fn token_service_with(
+    cfg: &SpJwtConfig,
+    clock: Arc<dyn Clock>,
+    store: Arc<dyn TokenStore>,
+    events: Arc<dyn EventSink>,
+) -> TokenService {
+    let keys = Arc::new(ConfigSigningKeyRepository::new(cfg).expect("test signing keys"));
+    let codec = Arc::new(JwtCodec::new(keys, cfg, clock.clone()));
+    let hash_keys = Arc::new(HashKeyRepository::new(&cfg.hash_keys).expect("test hash keys"));
+    TokenService::new(
+        codec,
+        store,
+        Arc::new(SecretHasher::new(hash_keys)),
+        clock,
+        events,
+        cfg,
+    )
+}
+
+/// A [`TokenService`] over `store` with the default RS256 test configuration and no event sink.
+pub fn token_service(clock: Arc<dyn Clock>, store: Arc<dyn TokenStore>) -> TokenService {
+    token_service_with(
+        &test_config(SpAlgorithm::Rs256),
+        clock,
+        store,
+        Arc::new(NullEventSink),
+    )
+}
+
+/// A simple subject for tests: type `user`, configurable id, scopes and claims.
+#[derive(Debug, Clone)]
+pub struct TestSubject {
+    pub id: String,
+    pub subject_type: String,
+    pub scopes: Vec<String>,
+    pub claims: Map<String, Value>,
+}
+
+impl TestSubject {
+    pub fn new(id: &str) -> Self {
+        Self {
+            id: id.to_owned(),
+            subject_type: "user".to_owned(),
+            scopes: vec!["*".to_owned()],
+            claims: Map::new(),
+        }
+    }
+}
+
+impl JwtSubject for TestSubject {
+    fn jwt_subject_id(&self) -> String {
+        self.id.clone()
+    }
+    fn jwt_subject_type(&self) -> &str {
+        &self.subject_type
+    }
+    fn jwt_scopes(&self) -> Vec<String> {
+        self.scopes.clone()
+    }
+    fn jwt_custom_claims(&self) -> Map<String, Value> {
+        self.claims.clone()
+    }
+}
+
+/// A resolver over a mutable in-memory set of subjects (tests); `remove` simulates a deleted
+/// subject.
+#[derive(Debug, Default)]
+pub struct StaticSubjectResolver {
+    subjects: Mutex<HashMap<(String, String), TestSubject>>,
+}
+
+impl StaticSubjectResolver {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn add(&self, subject: TestSubject) {
+        if let Ok(mut map) = self.subjects.lock() {
+            map.insert((subject.subject_type.clone(), subject.id.clone()), subject);
+        }
+    }
+
+    pub fn remove(&self, subject_type: &str, id: &str) {
+        if let Ok(mut map) = self.subjects.lock() {
+            map.remove(&(subject_type.to_owned(), id.to_owned()));
+        }
+    }
+}
+
+impl SubjectResolver for StaticSubjectResolver {
+    fn find<'a>(
+        &'a self,
+        subject_type: &'a str,
+        id: &'a str,
+    ) -> BoxFuture<'a, SpJwtResult<Option<Arc<dyn JwtSubject>>>> {
+        Box::pin(async move {
+            let found = self
+                .subjects
+                .lock()
+                .ok()
+                .and_then(|map| map.get(&(subject_type.to_owned(), id.to_owned())).cloned());
+            Ok(found.map(|s| Arc::new(s) as Arc<dyn JwtSubject>))
+        })
+    }
 }
 
 /// Environment of a valid test configuration. The hash key is a test-only constant.
