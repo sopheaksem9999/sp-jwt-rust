@@ -1,0 +1,69 @@
+[package]
+name = "sp-jwt-rust"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+license = "MIT"
+description = "JWT auth, rotating refresh tokens, API keys and OAuth server mode for Laravel Rust."
+
+[features]
+# `laravel-rust`'s `database` feature does not compile without a driver, so a driver feature is
+# part of the default set (as in sp-api-rust). Hosts on another database use
+# `default-features = false, features = ["jwt", "jwks", "postgres"]`.
+default = ["jwt", "jwks", "sqlite"]
+sqlite = ["laravel-rust/database-sqlite"]
+postgres = ["laravel-rust/database-postgres"]
+mysql = ["laravel-rust/database-mysql"]
+jwt = []
+jwks = []
+mfa = ["totp"]
+totp = ["dep:totp-rs", "dep:aes-gcm"]
+first-factor-otp = []
+api-keys = ["dep:ipnet"]
+devices = []
+account = []
+sessions = []
+oauth-server = ["dep:url"]
+external-identities = ["dep:aes-gcm"]
+# Contract/test harness (`sp_jwt_rust::testing`); enabled for the crate's own tests and
+# examples by the self dev-dependency below. Not for production builds.
+testing = ["sqlite"]
+full = [
+    "sqlite",
+    "postgres",
+    "mysql",
+    "jwt",
+    "jwks",
+    "mfa",
+    "totp",
+    "first-factor-otp",
+    "api-keys",
+    "devices",
+    "account",
+    "sessions",
+    "oauth-server",
+    "external-identities",
+]
+
+[dependencies]
+laravel-rust = { version = "0.1", default-features = false, features = ["database"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["sync"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+base64 = "0.22"
+jsonwebtoken = { version = "10", features = ["rust_crypto"] }
+hmac = "0.12"
+sha2 = "0.10"
+subtle = "2"
+rand = "0.8"
+# Optional, gated by the features that use them.
+totp-rs = { version = "5", optional = true }
+aes-gcm = { version = "0.10", optional = true }
+ipnet = { version = "2", optional = true }
+url = { version = "2", optional = true }
+
+[dev-dependencies]
+sp-jwt-rust = { path = ".", default-features = false, features = ["testing"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time", "test-util"] }

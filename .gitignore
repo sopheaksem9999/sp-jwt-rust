@@ -1,0 +1,10 @@
+/target/
+Cargo.lock
+.DS_Store
+.env*
+*.key
+*.pem
+!tests/fixtures/keys/
+!tests/fixtures/keys/*.pem
+.superpowers/
+.claude/settings.local.json
