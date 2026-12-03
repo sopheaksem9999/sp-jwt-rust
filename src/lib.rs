@@ -6,6 +6,7 @@ pub mod config;
 pub mod contracts;
 pub mod error;
 pub mod secret;
+pub mod store;
 
 pub use clock::{Clock, FixedClock, SystemClock};
 pub use config::{
@@ -23,3 +24,6 @@ pub use contracts::{
 };
 pub use error::{BoxFuture, SpJwtError, SpJwtResult};
 pub use secret::Secret;
+pub use store::{
+    AccessTokenRecord, IssuedRows, MemoryTokenStore, RefreshTokenRecord, RotateOutcome, TokenStore,
+};
