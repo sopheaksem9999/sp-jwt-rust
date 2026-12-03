@@ -265,3 +265,54 @@ fn harness_binds_loopback_only() {
         assert!(parse_contract_args(bad.clone()).is_err(), "{bad:?}");
     }
 }
+
+/// A chunked body (no Content-Length) bypasses the framework's header check and reaches the
+/// body reader's own 413, which is JSON and `no-store`. Needs a real socket.
+#[tokio::test(flavor = "multi_thread")]
+async fn chunked_oversize_body_is_json_413_over_a_real_socket() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let port = {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        l.local_addr().unwrap().port()
+    };
+    let app = contract_app_for(
+        ContractFlags::default(),
+        &format!("http://127.0.0.1:{port}"),
+        "body",
+    );
+    let server = tokio::spawn(async move { app.serve(("127.0.0.1", port)).await });
+    let mut stream = loop {
+        match tokio::net::TcpStream::connect(("127.0.0.1", port)).await {
+            Ok(s) => break s,
+            Err(_) => tokio::time::sleep(std::time::Duration::from_millis(50)).await,
+        }
+    };
+    let chunk = "a".repeat(8 * 1024);
+    let mut req = String::from(
+        "POST /auth/token/refresh HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n",
+    );
+    req.push_str("2\r\n{\"\r\n");
+    for _ in 0..4 {
+        req.push_str(&format!("{:x}\r\n{chunk}\r\n", chunk.len()));
+    }
+    req.push_str("0\r\n\r\n");
+    stream.write_all(req.as_bytes()).await.unwrap();
+    let mut out = Vec::new();
+    let _ = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        stream.read_to_end(&mut out),
+    )
+    .await;
+    let text = String::from_utf8_lossy(&out).to_string();
+    server.abort();
+    assert!(text.starts_with("HTTP/1.1 413"), "{text}");
+    assert!(
+        text.to_ascii_lowercase()
+            .contains("cache-control: no-store"),
+        "{text}"
+    );
+    assert!(
+        text.contains("{\"message\":\"Payload too large.\"}"),
+        "{text}"
+    );
+}

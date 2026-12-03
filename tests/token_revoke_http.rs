@@ -450,3 +450,23 @@ async fn revoke_of_one_subject_never_touches_another(app: Application) {
     assert!(access_works(&app, &theirs).await);
     assert!(refresh_works(&app, &theirs).await);
 }
+
+#[laravel::test(app = body_app)]
+async fn logged_out_refresh_token_is_401_on_refresh_over_http(app: Application) {
+    let pair = issue(&app, "1").await;
+    let other = issue(&app, "1").await;
+    app.post(URL)
+        .json(json!({ "refresh_token": pair.refresh_token.expose() }))
+        .await
+        .assert_ok();
+    let res = app
+        .post("/auth/token/refresh")
+        .json(json!({ "refresh_token": pair.refresh_token.expose() }))
+        .await;
+    assert_eq!(res.status().as_u16(), 401);
+    // an unrelated session is untouched
+    app.post("/auth/token/refresh")
+        .json(json!({ "refresh_token": other.refresh_token.expose() }))
+        .await
+        .assert_ok();
+}
