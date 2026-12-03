@@ -8,6 +8,6 @@ cargo clippy --all-targets --all-features -- -D warnings   # must be clean
 cargo fmt --check
 ```
 
-Contract gate (added by SPAPI-41): `scripts/contract_gate.sh` (`--phase1` default, `--phase2`, `--suite <name>`, `--dry-run`) starts `examples/contract_server.rs` and runs the JS and Dart client suites against it.
+Contract gate (added by SPAPI-41, Phase 2 by SPAPI-45): `scripts/contract_gate.sh` (`--phase1` default, `--phase2`, `--suite auth|verify|mfa|otp|sessions|account`, `--dry-run`) starts `examples/contract_server.rs` (features `testing,mfa,first-factor-otp,sessions,account,api-keys`, all `CONTRACT_*=1` flags) and runs the JS and Dart client suites against it; `--phase2` runs past failures and prints a pass/fail table. Live SQL tests: `SP_JWT_TEST_POSTGRES_URL` / `SP_JWT_TEST_MYSQL_URL` with `cargo test --all-features --test account_apikey_sql -- --ignored --test-threads=1` (throwaway databases).
 Features needed by tests are declared via `[[test]] required-features` / `[[example]] required-features` in `Cargo.toml`.
 Console: `sp-jwt:validate [--json]` (more commands from later plans; all prefixed `sp-jwt:`).

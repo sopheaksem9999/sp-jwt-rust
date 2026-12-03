@@ -236,3 +236,11 @@ required-features = ["account", "api-keys"]
 [[test]]
 name = "account_apikey_validate"
 required-features = ["account", "api-keys"]
+
+[[test]]
+name = "account_contract"
+required-features = ["account", "api-keys"]
+
+[[test]]
+name = "phase2_gate"
+required-features = ["account", "api-keys", "mfa", "first-factor-otp", "sessions"]
