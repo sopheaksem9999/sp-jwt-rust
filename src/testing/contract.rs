@@ -236,6 +236,9 @@ fn apply_contract_config(cfg: &mut SpJwtConfig, issuer: &str, transport: Refresh
     cfg.token_endpoints.enabled = true;
     cfg.token_endpoints.response_envelope = ResponseEnvelopeMode::Raw;
     cfg.token_endpoints.refresh_transport = transport;
+    // The host aliases (`/auth/refresh`, `/auth/logout`) sit beside `/auth/token/*`, so a browser
+    // must send the refresh cookie to all of `/auth`.
+    cfg.token_endpoints.refresh_cookie.path = Some("/auth".to_owned());
 }
 
 fn no_store(mut response: Response) -> Response {

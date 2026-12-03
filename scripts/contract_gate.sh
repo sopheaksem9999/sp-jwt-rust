@@ -79,15 +79,25 @@ while IFS= read -r -u 3 line; do
   [ "${line%%=*}" = "SP_CONTRACT_USER_PASSWORD" ] && break
 done
 exec 3<&-
-kill -0 "$SERVER_PID" 2>/dev/null || { echo "contract_gate: server exited early" >&2; exit 1; }
+# The server's stderr holds only its own log lines (the credentials go to the pipe above),
+# so showing its tail is safe; the credential lines are filtered out anyway.
+server_log() { tail -n 20 "$WORK/err" 2>/dev/null | grep -Ev 'SP_CONTRACT_|eyJ' >&2 || true; }
+kill -0 "$SERVER_PID" 2>/dev/null || { echo "contract_gate: server exited early" >&2; server_log; exit 1; }
+ready=0
 for _ in $(seq 1 100); do
-  curl -fsS "http://127.0.0.1:$PORT/.well-known/sp-jwt-auth/jwks.json" >/dev/null 2>&1 && break
+  if curl -fsS "http://127.0.0.1:$PORT/.well-known/sp-jwt-auth/jwks.json" >/dev/null 2>&1; then ready=1; break; fi
+  kill -0 "$SERVER_PID" 2>/dev/null || break
   sleep 0.1
 done
+if [ "$ready" != 1 ]; then
+  echo "contract_gate: server never became ready on port $PORT" >&2
+  server_log
+  exit 1
+fi
 
 status=0
 for s in "${steps[@]}"; do
   echo "--- ${s//$ROOT/.}" | sed -E 's#/Users/[^ ]*/sp-nodejs#<clients>#g'
-  bash -c "$s" || { status=$?; break; }
+  bash -c "$s" || { status=$?; echo "contract_gate: step failed (exit $status)" >&2; server_log; break; }
 done
 exit "$status"

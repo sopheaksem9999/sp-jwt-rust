@@ -13,6 +13,12 @@
 //! front to get `401` for anonymous callers. A scope matches exactly (`JwtPrincipal::can`: case
 //! sensitive, no prefix or Unicode folding); a principal holding `*` is granted every scope.
 //!
+//! **Warning:** `RequireJwtScope::new([])` (an empty list) lets *every* request through, anonymous
+//! ones included, exactly as PHP's `foreach` over nothing does; never build the list from data that
+//! can be empty. Package services are fetched with the `#[doc(hidden)]` `laravel::http::__extract`,
+//! which a `laravel-rust` patch release may change (tested against 0.1.5; a failure is a compile
+//! error or a fixed `500`, never fail-open).
+//!
 //! Failure bodies follow `token_endpoints.response_envelope`: `{"message":"Unauthenticated."}` /
 //! `{"message":"Forbidden."}`, or the `sp-laravel-api` failure shape (`10002` / `10008`).
 
