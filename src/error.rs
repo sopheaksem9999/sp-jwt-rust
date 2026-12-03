@@ -55,7 +55,9 @@ impl SpJwtError {
             Self::Forbidden | Self::CsrfMismatch => 10008,
             Self::InvalidInput { .. } => 10004,
             Self::RateLimited { .. } => 10000,
-            Self::Config(_) | Self::Store(_) | Self::Crypto(_) | Self::DeliveryFailed { .. } => 10010,
+            Self::Config(_) | Self::Store(_) | Self::Crypto(_) | Self::DeliveryFailed { .. } => {
+                10010
+            }
         }
     }
 }
@@ -99,6 +101,12 @@ mod tests {
         assert_eq!(SpJwtError::InvalidInput { field: "x" }.status(), 422);
         assert_eq!(SpJwtError::Store("x".into()).status(), 500);
         assert_eq!(SpJwtError::Crypto("x".into()).status(), 500);
-        assert_eq!(SpJwtError::RateLimited { retry_after_secs: 3 }.status(), 429);
+        assert_eq!(
+            SpJwtError::RateLimited {
+                retry_after_secs: 3
+            }
+            .status(),
+            429
+        );
     }
 }
