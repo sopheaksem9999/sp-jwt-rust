@@ -9,6 +9,7 @@ pub mod error;
 pub mod events;
 pub mod guards;
 pub mod http;
+pub mod modules;
 pub mod provider;
 pub mod secret;
 pub mod security;

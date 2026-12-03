@@ -78,3 +78,8 @@ tempfile = "3"
 [[example]]
 name = "contract_server"
 required-features = ["testing"]
+
+# SPAPI-42 (MFA challenges, OTP and TOTP second factor).
+[[test]]
+name = "otp_primitives"
+required-features = ["mfa"]
