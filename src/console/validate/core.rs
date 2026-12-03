@@ -70,6 +70,20 @@ pub(super) fn check(ctx: &ValidationContext, out: &mut Vec<ConfigIssue>) {
         }
     }
 
+    let cookie = &cfg.token_endpoints.refresh_cookie;
+    let key = "token_endpoints.refresh_cookie.secure";
+    if !cookie.secure && cookie.same_site_strict() == Some("None") {
+        out.push(ConfigIssue::error(
+            key,
+            "same_site=none requires a Secure cookie (browsers drop it otherwise)",
+        ));
+    } else if !cookie.secure && ctx.env.is_production() {
+        out.push(ConfigIssue::warning(
+            key,
+            "the refresh cookie is not Secure in production",
+        ));
+    }
+
     if cfg.issuer.as_deref().is_none_or(|i| i.trim().is_empty()) {
         out.push(ConfigIssue::warning(
             "issuer",

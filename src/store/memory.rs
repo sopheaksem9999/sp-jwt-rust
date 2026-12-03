@@ -89,7 +89,10 @@ impl State {
     }
 }
 
-/// In-memory [`TokenStore`] for tests and the contract harness. Bounded (`max_rows` counts
+/// In-memory [`TokenStore`] for tests and the contract harness. It never prunes: revoked and
+/// expired rows stay (bounded only by `max_rows`, after which inserts and rotations fail), so it
+/// is not for long-running production use. `rotate` checks that `next` has the same session and
+/// subject as the old row; `check_pair` checks `next` is internally consistent. Bounded (`max_rows` counts
 /// access and refresh rows together) and refused in production by `sp-jwt:validate` and
 /// `boot()` unless acknowledged. One mutex, never held across an `.await`, makes `rotate`
 /// trivially single-flight.
@@ -164,6 +167,14 @@ impl TokenStore for MemoryTokenStore {
             };
             if old.revoked_at.is_some() {
                 return Ok(RotateOutcome::Reused { row: old.clone() });
+            }
+            // The caller builds `next` for the same session and subject; refuse otherwise so a
+            // service bug cannot move a rotation into another user's or session's rows.
+            if next.access.session_id != old.session_id
+                || next.access.user_type != old.user_type
+                || next.access.user_id != old.user_id
+            {
+                return Err(SpJwtError::Store("rotation target mismatch".into()));
             }
             let access_id = old.access_token_id;
             // Validate before mutating so a refused insert changes nothing.

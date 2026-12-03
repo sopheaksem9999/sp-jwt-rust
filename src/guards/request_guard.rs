@@ -71,7 +71,13 @@ impl Authenticatable for JwtPrincipal {
 
 /// The laravel-rust [`RequestGuard`] for JWT bearer tokens. The provider registers it as a
 /// service; protect routes with `Authenticate::via::<JwtGuard>()` and read the caller with
-/// `Authenticated<JwtPrincipal>`.
+/// `Authenticated<JwtPrincipal>`. The middleware is mandatory: without it the extractor fails
+/// closed with a server error.
+///
+/// A guard can only return a user or none, so an authenticator's `Unauthenticated`,
+/// `Forbidden`, `CsrfMismatch`, `RateLimited` and `InvalidInput` all become a guest (401);
+/// `Config`/`Store`/`Crypto`/`DeliveryFailed` become a fixed 500. Throttle in middleware in
+/// front of the guard if a 429 is needed.
 pub struct JwtGuard {
     services: Arc<SpJwtServices>,
 }

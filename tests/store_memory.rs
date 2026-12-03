@@ -53,6 +53,15 @@ fn rows_for(user_type: &str, user_id: &str, session: Uuid) -> IssuedRows {
     }
 }
 
+/// A next pair for the same session and subject as `old`.
+fn next_of(old: &IssuedRows) -> IssuedRows {
+    rows_for(
+        &old.access.user_type,
+        &old.access.user_id,
+        old.access.session_id,
+    )
+}
+
 fn fresh() -> IssuedRows {
     rows_for("user", "1", Uuid::new_v4())
 }
@@ -119,12 +128,12 @@ async fn second_rotate_of_same_old_id_returns_reused() {
     let old = fresh();
     store.insert_pair(old.clone()).await.unwrap();
     let first = store
-        .rotate(old.refresh.id, NOW + 1, fresh())
+        .rotate(old.refresh.id, NOW + 1, next_of(&old))
         .await
         .unwrap();
     assert!(matches!(first, RotateOutcome::Rotated { .. }));
     let second = store
-        .rotate(old.refresh.id, NOW + 2, fresh())
+        .rotate(old.refresh.id, NOW + 2, next_of(&old))
         .await
         .unwrap();
     let RotateOutcome::Reused { row } = second else {
@@ -143,9 +152,10 @@ async fn fifty_concurrent_rotates_of_one_token_yield_exactly_one_rotated() {
     let mut handles = Vec::new();
     for _ in 0..50 {
         let (store, barrier, id) = (store.clone(), barrier.clone(), old.refresh.id);
+        let next = next_of(&old);
         handles.push(tokio::spawn(async move {
             barrier.wait().await;
-            store.rotate(id, NOW + 1, fresh()).await
+            store.rotate(id, NOW + 1, next).await
         }));
     }
     let (mut rotated, mut reused) = (0, 0);
@@ -311,7 +321,10 @@ async fn store_refuses_inserts_beyond_max_rows_with_store_error() {
     let old = fresh();
     let tiny = MemoryTokenStore::new(2);
     tiny.insert_pair(old.clone()).await.unwrap();
-    let err = tiny.rotate(old.refresh.id, NOW, fresh()).await.unwrap_err();
+    let err = tiny
+        .rotate(old.refresh.id, NOW, next_of(&old))
+        .await
+        .unwrap_err();
     assert!(matches!(err, SpJwtError::Store(_)));
     assert_eq!(
         tiny.find_refresh(old.refresh.id)
@@ -346,4 +359,48 @@ fn refresh_record_debug_hides_secret_hash() {
 async fn store_is_object_safe() {
     let store: Arc<dyn TokenStore> = Arc::new(MemoryTokenStore::default());
     store.insert_pair(fresh()).await.unwrap();
+}
+
+#[tokio::test]
+async fn rotate_refuses_a_next_pair_for_another_session_or_subject() {
+    let store = MemoryTokenStore::default();
+    let session = Uuid::new_v4();
+    let old = rows_for("user", "1", session);
+    store.insert_pair(old.clone()).await.unwrap();
+    for bad in [
+        rows_for("user", "1", Uuid::new_v4()), // other session
+        rows_for("user", "2", session),        // other user id
+        rows_for("device", "1", session),      // other subject type
+    ] {
+        let err = store
+            .rotate(old.refresh.id, NOW, bad.clone())
+            .await
+            .unwrap_err();
+        assert!(matches!(err, SpJwtError::Store(_)));
+        assert_eq!(
+            store
+                .find_refresh(old.refresh.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .revoked_at,
+            None
+        );
+        assert_eq!(
+            store
+                .find_access(old.access.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .revoked_at,
+            None
+        );
+        assert_eq!(store.find_refresh(bad.refresh.id).await.unwrap(), None);
+    }
+    // the matching pair still rotates
+    let good = rows_for("user", "1", session);
+    assert!(matches!(
+        store.rotate(old.refresh.id, NOW, good).await.unwrap(),
+        RotateOutcome::Rotated { .. }
+    ));
 }

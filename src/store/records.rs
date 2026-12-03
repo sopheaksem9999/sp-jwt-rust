@@ -80,7 +80,9 @@ pub enum RotateOutcome {
     Rotated {
         old_refresh: RefreshTokenRecord,
     },
-    /// The row was already revoked (a replay).
+    /// The row was already revoked. That is a replay only when `replaced_by_id` is set; a row
+    /// revoked by logout/`revoke_*` has none, and the service must check before applying reuse
+    /// detection.
     Reused {
         row: RefreshTokenRecord,
     },

@@ -30,6 +30,11 @@ impl AccessTokenAuthenticator for Stub {
                     scopes: vec!["orders:read".into(), "orders:write".into()],
                     claims: Map::new(),
                 }),
+                "limited" => Err(SpJwtError::RateLimited {
+                    retry_after_secs: 30,
+                }),
+                "forbidden" => Err(SpJwtError::Forbidden),
+                "csrf" => Err(SpJwtError::CsrfMismatch),
                 "broken-store" => Err(SpJwtError::Store("db down".into())),
                 _ => Err(SpJwtError::Unauthenticated),
             }
@@ -52,6 +57,8 @@ fn builder(provider: SpJwtRustServiceProvider) -> ApplicationBuilder {
             route
                 .get("/me", me)
                 .middleware(Authenticate::via::<JwtGuard>());
+            // the host forgot the middleware
+            route.get("/bare", me);
         });
     })
 }
@@ -176,4 +183,31 @@ fn bearer_token_parses_case_insensitive_scheme_and_refuses_blank_oversized_and_n
     two.append(AUTHORIZATION, HeaderValue::from_static("Bearer a"));
     two.append(AUTHORIZATION, HeaderValue::from_static("Bearer b"));
     assert_eq!(bearer_token(&two), None);
+}
+
+/// An authenticator may answer RateLimited / Forbidden / CsrfMismatch, but a laravel-rust
+/// `RequestGuard` can only return a user or none, so these are a guest: 401, never 200, 403
+/// or 429. (Rate limiting belongs in middleware in front of the guard.)
+#[laravel::test(app = with_stub)]
+async fn rate_limited_forbidden_and_csrf_authenticator_errors_are_a_guest_401(app: Application) {
+    for token in ["limited", "forbidden", "csrf"] {
+        let value = format!("Bearer {token}");
+        app.get("/me")
+            .header("authorization", value.as_str())
+            .await
+            .assert_unauthorized();
+    }
+    assert_eq!(calls(), 3);
+}
+
+/// `Authenticated<JwtPrincipal>` without `Authenticate::via::<JwtGuard>()` never yields a
+/// principal: it fails closed with a server error, even with a valid token.
+#[laravel::test(app = with_stub)]
+async fn route_without_the_guard_middleware_fails_closed_never_200(app: Application) {
+    app.get("/bare")
+        .header("authorization", "Bearer good-token")
+        .await
+        .assert_server_error();
+    app.get("/bare").await.assert_server_error();
+    assert_eq!(calls(), 0);
 }

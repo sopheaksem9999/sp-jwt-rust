@@ -11,8 +11,8 @@ pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
             table.uuid("id").primary();
             table.string("user_type");
             table.string("user_id").length(64);
-            table.uuid("session_id").index();
-            table.string("device_id").nullable().index();
+            table.uuid("session_id");
+            table.string("device_id").nullable();
             table.string("device_name").nullable();
             table.string("subject_type").nullable();
             table.string("subject_id").length(64).nullable();
@@ -20,16 +20,25 @@ pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
             table.json("claims");
             table.string("issuer");
             table.string("audience").nullable();
-            table.string("key_id").length(100).nullable().index();
+            table.string("key_id").length(100).nullable();
             table.string("ip_address").length(45).nullable();
             table.text("user_agent").nullable();
-            table.timestamp("last_used_at").nullable().index();
-            table.timestamp("revoked_at").nullable().index();
-            table.timestamp("expires_at").index();
+            table.timestamp("last_used_at").nullable();
+            table.timestamp("revoked_at").nullable();
+            table.timestamp("expires_at");
             table.timestamps();
 
-            table.index(["user_type", "user_id"]);
-            table.index(["subject_type", "subject_id"]);
+            // Explicit names, as the PHP migration.
+            table.index(["session_id"]).name("sp_jwt_access_tokens_session_index");
+            table.index(["device_id"]).name("sp_jwt_access_tokens_device_index");
+            table.index(["key_id"]).name("sp_jwt_access_tokens_key_index");
+            table.index(["last_used_at"]).name("sp_jwt_access_tokens_last_used_index");
+            table.index(["revoked_at"]).name("sp_jwt_access_tokens_revoked_index");
+            table.index(["expires_at"]).name("sp_jwt_access_tokens_expiry_index");
+            table.index(["user_type", "user_id"]).name("sp_jwt_access_tokens_user_index");
+            table
+                .index(["subject_type", "subject_id"])
+                .name("sp_jwt_access_tokens_subject_index");
         })
         .await
 }

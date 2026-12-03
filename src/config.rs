@@ -4,10 +4,14 @@
 //! prefix (`SP_JWT_STORE`, `SP_JWT_ALLOW_MEMORY_STORE`). Secrets (hash keys, TOTP encryption
 //! key, test OTP codes) are [`Secret`]s, so no `Debug` output of a config prints them.
 //!
-//! Unknown enum-like strings fall back as PHP does (`refresh_transport` -> `body`,
-//! `same_site` -> `strict`, `reuse_detection` -> `revoke_session`); the original text is kept in
-//! a `*_raw` field so [`SpJwtConfig::issues`] can report it (key name only, never a value).
-//! Invalid booleans and integers fail at application start (laravel-rust env validation).
+//! Unknown enum-like strings fall back (`refresh_transport` -> `body`, `same_site` -> `strict`,
+//! as PHP does; `reuse_detection` -> `revoke_session`, which PHP does NOT do: PHP matches only
+//! `revoke_user` / `revoke_session` and silently revokes nothing for any other value). The
+//! original text is kept in a `*_raw` field so [`SpJwtConfig::issues`] can report it (key name
+//! only, never a value); an unknown `reuse_detection` or `store` is an error there, so boot
+//! fails instead of falling back. Invalid booleans and integers fail at application start
+//! (laravel-rust env validation); that message may echo the offending value, so keep secrets
+//! out of int/bool variables (all secret-bearing keys here are strings, wrapped in [`Secret`]).
 
 use std::collections::BTreeMap;
 use std::convert::Infallible;
@@ -50,7 +54,9 @@ impl FromStr for StoreKind {
 }
 
 /// What happens when a rotated refresh token is replayed (`SP_JWT_REUSE_DETECTION`).
-/// `revoke_all` is an alias of `revoke_user`.
+/// `revoke_all` is a Rust-only alias of `revoke_user` (the wire spec's name; PHP matches only
+/// `revoke_user` and `revoke_session` and does nothing for any other value, including
+/// `revoke_all`). Rust rejects unknown values through [`SpJwtConfig::issues`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ReuseDetection {
     #[default]
@@ -200,14 +206,19 @@ impl AppEnv {
         &self.name
     }
 
-    /// `APP_ENV` is `production` or `prod`.
+    fn name_is(&self, names: &[&str]) -> bool {
+        let n = self.name.trim();
+        names.iter().any(|x| n.eq_ignore_ascii_case(x))
+    }
+
+    /// `APP_ENV` is `production` or `prod` (any letter case, surrounding whitespace ignored).
     pub fn is_production(&self) -> bool {
-        matches!(self.name.as_str(), "production" | "prod")
+        self.name_is(&["production", "prod"])
     }
 
     /// The in-memory store may run: `local`/`testing`, or `SP_JWT_ALLOW_MEMORY_STORE=true`.
     pub fn allows_memory_store(&self) -> bool {
-        self.allow_memory_store || matches!(self.name.as_str(), "local" | "testing")
+        self.allow_memory_store || self.name_is(&["local", "testing"])
     }
 }
 
@@ -468,6 +479,12 @@ impl SpRefreshCookieConfig {
             "none" => Some("None"),
             _ => None,
         }
+    }
+
+    /// Whether the cookie is actually sent `Secure`: `same_site=none` forces it (PHP
+    /// `RefreshCookie::make`), otherwise the configured `secure`.
+    pub fn secure_effective(&self) -> bool {
+        self.secure || self.same_site_strict() == Some("None")
     }
 
     /// The attribute value actually sent: an unknown `same_site` falls back to `Strict`.

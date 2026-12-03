@@ -260,3 +260,26 @@ async fn zero_negative_and_unknown_env_values_parse_and_are_reported(app: Applic
     assert!(env.allows_memory_store()); // SP_JWT_ALLOW_MEMORY_STORE=true
     assert!(!env.is_production());
 }
+
+#[test]
+fn app_env_comparison_is_case_insensitive_and_trimmed() {
+    assert!(AppEnv::new("Production", false).is_production());
+    assert!(AppEnv::new(" PROD ", false).is_production());
+    assert!(!AppEnv::new("Staging", false).is_production());
+    assert!(AppEnv::new("Local", false).allows_memory_store());
+    assert!(AppEnv::new(" TESTING\n", false).allows_memory_store());
+    assert!(!AppEnv::new("PRODUCTION", false).allows_memory_store());
+}
+
+#[test]
+fn secure_effective_forces_secure_when_same_site_is_none() {
+    let mut c = SpJwtConfig::default().token_endpoints.refresh_cookie;
+    assert!(c.secure_effective());
+    c.secure = false;
+    c.same_site = "lax".into();
+    assert!(!c.secure_effective());
+    c.same_site = "None".into();
+    assert!(c.secure_effective());
+    c.same_site = "weird".into(); // falls back to strict: no forced Secure
+    assert!(!c.secure_effective());
+}

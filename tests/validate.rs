@@ -190,3 +190,28 @@ async fn boot_fails_closed_naming_keys_never_values() {
     assert!(err.contains("access_ttl_minutes"));
     assert!(!err.contains("SUPERSECRET"));
 }
+
+#[test]
+fn insecure_refresh_cookie_warns_in_production_and_none_without_secure_is_an_error() {
+    let key = "token_endpoints.refresh_cookie.secure";
+    let mut c = valid_cfg();
+    c.token_endpoints.refresh_cookie.secure = false;
+    let prod = AppEnv::new("production", true);
+    let r = report(&c, &prod);
+    assert!(r.warnings.iter().any(|w| w.key == key));
+    assert!(!error_keys(&r).contains(&key));
+    // not production: quiet
+    assert!(
+        !report(&c, &AppEnv::new("local", false))
+            .warnings
+            .iter()
+            .any(|w| w.key == key)
+    );
+    // none + !secure is an error everywhere
+    c.token_endpoints.refresh_cookie.same_site = "none".into();
+    assert!(error_keys(&report(&c, &AppEnv::new("local", false))).contains(&key));
+    // secure cookie: nothing
+    let ok = valid_cfg();
+    let r = report(&ok, &prod);
+    assert!(!r.warnings.iter().any(|w| w.key == key));
+}

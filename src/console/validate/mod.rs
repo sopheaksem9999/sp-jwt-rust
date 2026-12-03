@@ -1,5 +1,5 @@
 //! `validation_report`: configuration checks shared by `sp-jwt:validate`, `boot()` and later
-//! tooling. Messages name config keys only; no value is ever included.
+//! tooling. Messages from `issues()` and the checks here name config keys only; no configured value is ever included (laravel-rust's own int/bool env parse errors can echo a value, so keep secrets out of those variables).
 //!
 //! Structure: `core.rs` holds the checks of this crate's foundation. A later module adds
 //! `<module>.rs` (mfa, first_factor, sessions, account, api_keys, devices, oauth, external)
