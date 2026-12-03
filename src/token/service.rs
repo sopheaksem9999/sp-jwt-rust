@@ -513,3 +513,71 @@ impl TokenService {
         }
     }
 }
+
+impl TokenService {
+    /// Revokes every live access and refresh row of the session and emits `SessionRevoked`
+    /// (once per call, also when nothing was live: PHP parity).
+    pub async fn revoke_session(&self, session_id: Uuid) -> SpJwtResult<()> {
+        self.store
+            .revoke_session(session_id, self.clock.now_unix())
+            .await?;
+        self.events
+            .dispatch(SpJwtEvent::SessionRevoked { session_id });
+        Ok(())
+    }
+
+    /// Logout: revokes the session a refresh token belongs to, whether the token is live,
+    /// already revoked or expired (so logout is idempotent). The secret is still verified.
+    /// `false` when the token is malformed, unknown or has a wrong secret (nothing changes).
+    pub async fn revoke_session_by_refresh_token(&self, refresh_token: &str) -> SpJwtResult<bool> {
+        let Ok((id, secret)) = RefreshTokenString::parse(refresh_token) else {
+            return Ok(false);
+        };
+        let Some(row) = self.store.find_refresh(id).await? else {
+            self.hasher.dummy_verify();
+            return Ok(false);
+        };
+        if !self
+            .hasher
+            .verify(secret, &row.secret_hash, row.hash_key_id.as_deref())
+        {
+            return Ok(false);
+        }
+        self.revoke_session(row.session_id).await?;
+        Ok(true)
+    }
+
+    /// Revokes every live row of one subject, optionally keeping one session, and emits
+    /// `AllUserTokensRevoked`.
+    pub async fn revoke_all_for_subject(
+        &self,
+        subject_type: &str,
+        subject_id: &str,
+        except_session: Option<Uuid>,
+    ) -> SpJwtResult<()> {
+        self.store
+            .revoke_subject(
+                subject_type,
+                subject_id,
+                except_session,
+                self.clock.now_unix(),
+            )
+            .await?;
+        self.events.dispatch(SpJwtEvent::AllUserTokensRevoked {
+            subject_type: subject_type.to_owned(),
+            subject_id: subject_id.to_owned(),
+            except_session,
+        });
+        Ok(())
+    }
+
+    /// Revokes one access token and the refresh rows issued with it (PHP parity) and emits
+    /// `TokenRevoked`. An unknown id is not an error.
+    pub async fn revoke_access_token(&self, jti: Uuid) -> SpJwtResult<()> {
+        self.store.revoke_access(jti, self.clock.now_unix()).await?;
+        self.events.dispatch(SpJwtEvent::TokenRevoked {
+            access_token_id: jti,
+        });
+        Ok(())
+    }
+}
