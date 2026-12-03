@@ -12,9 +12,14 @@ mod rows;
 mod sessions;
 
 pub(crate) use self::rows::ts;
-#[cfg(any(feature = "mfa", feature = "first-factor-otp"))]
+#[cfg(any(
+    feature = "mfa",
+    feature = "first-factor-otp",
+    feature = "account",
+    feature = "api-keys"
+))]
 #[allow(unused_imports)]
-pub(crate) use self::rows::{get, json_strings, opt_ts, read_ts, required_ts};
+pub(crate) use self::rows::{get, json_map, json_strings, opt_ts, read_ts, required_ts};
 
 use laravel::db::AnyConnection;
 use laravel::db::sqlx::AssertSqlSafe;
@@ -22,7 +27,12 @@ use uuid::Uuid;
 
 pub use dialect::Dialect;
 pub use rotate::RotateSql;
-#[cfg(any(feature = "mfa", feature = "first-factor-otp"))]
+#[cfg(any(
+    feature = "mfa",
+    feature = "first-factor-otp",
+    feature = "account",
+    feature = "api-keys"
+))]
 pub(crate) use rotate::recover;
 #[cfg(feature = "sessions")]
 pub use sessions::SessionSql;

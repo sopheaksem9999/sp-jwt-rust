@@ -3,6 +3,8 @@
 //! the in-memory store and a valid test configuration.
 
 mod contract;
+#[cfg(feature = "account")]
+mod contract_account;
 #[cfg(feature = "mfa")]
 mod contract_mfa;
 #[cfg(feature = "first-factor-otp")]

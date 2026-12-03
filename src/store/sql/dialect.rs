@@ -25,6 +25,16 @@ impl Dialect {
         }
     }
 
+    /// Placeholder of an exact text comparison. MySQL/MariaDB compare text case-, accent- and
+    /// pad-insensitively under their default collations, so there the bound value is `BINARY`
+    /// (column = BINARY ?); PostgreSQL and SQLite already compare exactly.
+    pub(crate) fn exact(self, n: usize) -> String {
+        match self {
+            Self::Mysql => format!("BINARY {}", self.ph(n)),
+            Self::Postgres | Self::Sqlite => self.ph(n),
+        }
+    }
+
     /// `p1, p2, ...` placeholders for `count` parameters starting at 1.
     pub(crate) fn list(self, count: usize) -> String {
         (1..=count)

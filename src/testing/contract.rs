@@ -101,6 +101,8 @@ pub struct ContractEnv {
     pub mfa_user: Option<(String, Secret)>,
     /// The first-factor OTP destination and its fixed test code, when `CONTRACT_OTP=1`.
     pub otp: Option<(String, Secret)>,
+    /// A throwaway API key with the `ping` scope, when `CONTRACT_API_KEYS=1`.
+    pub api_key: Option<Secret>,
 }
 
 impl ContractEnv {
@@ -121,6 +123,9 @@ impl ContractEnv {
             lines.push(format!("SP_CONTRACT_OTP_DESTINATION={destination}"));
             lines.push(format!("SP_CONTRACT_OTP_CODE={}", code.expose()));
         }
+        if let Some(key) = &self.api_key {
+            lines.push(format!("SP_CONTRACT_API_KEY={}", key.expose()));
+        }
         lines
     }
 }
@@ -135,6 +140,7 @@ impl fmt::Debug for ContractEnv {
             .field("user_password", &"[redacted]")
             .field("mfa_user", &self.mfa_user.as_ref().map(|(e, _)| e))
             .field("otp", &self.otp.as_ref().map(|(d, _)| d))
+            .field("api_key", &self.api_key.as_ref().map(|_| "[redacted]"))
             .finish()
     }
 }
@@ -150,12 +156,16 @@ pub struct ContractDirectory {
     mfa: Mutex<Option<String>>,
     /// Whether the first-factor OTP routes are on (`CONTRACT_OTP=1`).
     otp: std::sync::atomic::AtomicBool,
+    /// Whether the API key route is on (`CONTRACT_API_KEYS=1`).
+    api_keys: std::sync::atomic::AtomicBool,
 }
 
 #[derive(Clone)]
 struct ContractUser {
     id: String,
     password: Secret,
+    /// The bcrypt hash a password reset stored; once set, the seeded plaintext no longer works.
+    hashed: Option<String>,
 }
 
 impl ContractDirectory {
@@ -167,6 +177,7 @@ impl ContractDirectory {
             primary: Mutex::new(None),
             mfa: Mutex::new(None),
             otp: std::sync::atomic::AtomicBool::new(false),
+            api_keys: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -188,6 +199,7 @@ impl ContractDirectory {
                 ContractUser {
                     id: id.clone(),
                     password,
+                    hashed: None,
                 },
             );
         }
@@ -195,23 +207,41 @@ impl ContractDirectory {
     }
 
     /// The user id when `email` / `password` match; the comparison is constant time and an
-    /// unknown email costs the same as a wrong password.
-    fn authenticate(&self, email: &str, password: &str) -> Option<String> {
+    /// unknown email costs the same as a wrong password. A user whose password a reset set is
+    /// checked against the bcrypt hash, never against the seeded plaintext.
+    async fn authenticate(&self, email: &str, password: &str) -> Option<String> {
         let user = self.users.lock().ok().and_then(|u| u.get(email).cloned());
-        let known = user.is_some();
-        let expected = user.as_ref().map_or_else(
-            || "unknown-user-placeholder".to_owned(),
-            |u| u.password.expose().to_owned(),
-        );
-        let equal: bool = expected.as_bytes().ct_eq(password.as_bytes()).into();
-        match user {
-            Some(user) if known && equal => Some(user.id),
-            _ => None,
+        let Some(user) = user else {
+            let _equal: bool = b"unknown-user-placeholder"
+                .ct_eq(password.as_bytes())
+                .into();
+            return None;
+        };
+        let matches = match &user.hashed {
+            Some(hash) => laravel::hash::check(password, hash).await,
+            None => user
+                .password
+                .expose()
+                .as_bytes()
+                .ct_eq(password.as_bytes())
+                .into(),
+        };
+        matches.then_some(user.id)
+    }
+
+    /// Replaces the password of user `id` by a bcrypt hash (a completed reset).
+    #[cfg(feature = "account")]
+    pub(super) fn set_hashed_password(&self, id: &str, hash: &str) {
+        if let Ok(mut users) = self.users.lock() {
+            for user in users.values_mut().filter(|u| u.id == id) {
+                user.hashed = Some(hash.to_owned());
+                user.password = Secret::new("");
+            }
         }
     }
 
     /// The id of the user with `email`, if any.
-    #[cfg(feature = "first-factor-otp")]
+    #[cfg(any(feature = "first-factor-otp", feature = "account"))]
     pub(super) fn id_of(&self, email: &str) -> Option<String> {
         self.users.lock().ok()?.get(email).map(|u| u.id.clone())
     }
@@ -256,7 +286,7 @@ fn process_key_pair() -> Option<&'static (Secret, String)> {
     .as_ref()
 }
 
-fn random_hex(bytes: usize) -> String {
+pub(super) fn random_hex(bytes: usize) -> String {
     let mut buf = vec![0u8; bytes];
     OsRng.fill_bytes(&mut buf);
     buf.iter().map(|b| format!("{b:02x}")).collect()
@@ -345,7 +375,7 @@ async fn login(
     let (Some(email), Some(password)) = (field("email"), field("password")) else {
         return unauthenticated();
     };
-    let Some(id) = directory.authenticate(&email, &password) else {
+    let Some(id) = directory.authenticate(&email, &password).await else {
         return unauthenticated();
     };
     #[cfg(feature = "mfa")]
@@ -427,6 +457,23 @@ async fn me(directory: Inject<ContractDirectory>, request: Request) -> Response 
     }
 }
 
+/// `GET /integrations/ping` (behind `AuthenticateApiKey` and the `ping` scope): the key's owner.
+#[cfg(feature = "api-keys")]
+async fn ping(request: Request) -> Response {
+    use crate::modules::api_keys::ApiKeyPrincipal;
+    match request.extension::<ApiKeyPrincipal>() {
+        Some(principal) => json_response(
+            200,
+            &json!({
+                "message": "pong",
+                "owner_type": principal.owner_type,
+                "owner_id": principal.owner_id,
+            }),
+        ),
+        None => unauthenticated(),
+    }
+}
+
 /// The harness application: refresh transport `body`, the default issuer and no optional suite.
 pub fn contract_app() -> Application {
     contract_app_with(ContractFlags::from_env())
@@ -483,6 +530,16 @@ pub fn contract_app_events(
         !flags.sessions,
         "CONTRACT_SESSIONS=1 needs the `sessions` feature (cargo run --features testing,sessions ...)"
     );
+    #[cfg(not(feature = "account"))]
+    assert!(
+        !flags.account,
+        "CONTRACT_ACCOUNT=1 needs the `account` feature (cargo run --features testing,account ...)"
+    );
+    #[cfg(not(feature = "api-keys"))]
+    assert!(
+        !flags.api_keys,
+        "CONTRACT_API_KEYS=1 needs the `api-keys` feature (cargo run --features testing,api-keys ...)"
+    );
     let _ = (flags, resend_cooldown_secs);
     let transport = match transport {
         "cookie" => RefreshTransport::Cookie,
@@ -524,6 +581,14 @@ pub fn contract_app_events(
     if let Some(events) = events {
         provider = provider.with_event_sink(events);
     }
+    #[cfg(feature = "account")]
+    let account_capture = Arc::new(super::contract_account::AccountCapture::default());
+    #[cfg(feature = "account")]
+    if flags.account {
+        provider = provider
+            .with_password_reset_sender(account_capture.clone())
+            .with_email_verification_sender(account_capture.clone());
+    }
     #[cfg(feature = "mfa")]
     let capture = Arc::new(super::contract_mfa::OtpCapture::default());
     #[cfg(feature = "mfa")]
@@ -549,6 +614,9 @@ pub fn contract_app_events(
             .otp
             .store(true, std::sync::atomic::Ordering::SeqCst);
     }
+    directory
+        .api_keys
+        .store(flags.api_keys, std::sync::atomic::Ordering::SeqCst);
     let config_issuer = issuer.clone();
     let services_directory = directory.clone();
     bare_builder(provider)
@@ -563,6 +631,15 @@ pub fn contract_app_events(
             if flags.first_factor_otp {
                 super::contract_otp::configure(cfg);
             }
+            #[cfg(feature = "account")]
+            if flags.account {
+                cfg.email_verification.enabled = true;
+                cfg.password_reset.enabled = true;
+            }
+            #[cfg(feature = "api-keys")]
+            if flags.api_keys {
+                cfg.api_keys.enabled = true;
+            }
             #[cfg(feature = "sessions")]
             if flags.sessions {
                 cfg.session_routes.enabled = true;
@@ -573,6 +650,8 @@ pub fn contract_app_events(
             app.instance_as(services_directory);
             #[cfg(feature = "mfa")]
             app.instance_as(capture);
+            #[cfg(feature = "account")]
+            app.instance_as(account_capture);
             app.routing().routes(move |route| {
                 route
                     .post("/auth/login", login)
@@ -584,6 +663,45 @@ pub fn contract_app_events(
                     "/auth/logout",
                     ResponseEnvelopeMode::Raw,
                 );
+                #[cfg(feature = "account")]
+                if flags.account {
+                    route
+                        .post(
+                            "/auth/forgot-password",
+                            super::contract_account::forgot_password,
+                        )
+                        .middleware(LimitBody::bytes(MAX_LOGIN_BODY));
+                    route
+                        .post(
+                            "/auth/reset-password",
+                            super::contract_account::reset_password,
+                        )
+                        .middleware(LimitBody::bytes(MAX_LOGIN_BODY));
+                    route
+                        .post(
+                            "/auth/resend-email-verification",
+                            super::contract_account::resend_verification,
+                        )
+                        .middleware(AuthenticateJwt);
+                    route
+                        .post("/auth/verify-email", super::contract_account::verify_email)
+                        .middleware(LimitBody::bytes(MAX_LOGIN_BODY));
+                    route.get(
+                        "/__contract/last-reset-token",
+                        super::contract_account::last_reset_token,
+                    );
+                    route.get(
+                        "/__contract/last-verification-token",
+                        super::contract_account::last_verification_token,
+                    );
+                }
+                #[cfg(feature = "api-keys")]
+                if flags.api_keys {
+                    route
+                        .get("/integrations/ping", ping)
+                        .middleware(crate::guards::AuthenticateApiKey)
+                        .middleware(crate::guards::RequireApiKeyScope::new(["ping"]));
+                }
                 #[cfg(feature = "mfa")]
                 if flags.mfa {
                     route
@@ -647,7 +765,39 @@ pub async fn seed_contract_user(app: &Application) -> ContractEnv {
         user_password: user.password,
         mfa_user,
         otp: flags_otp(directory.otp.load(std::sync::atomic::Ordering::SeqCst)),
+        api_key: seed_api_key(app, &directory).await,
     }
+}
+
+/// A throwaway API key with the `ping` scope (`CONTRACT_API_KEYS=1`); in memory like everything
+/// else of the harness.
+#[cfg(feature = "api-keys")]
+async fn seed_api_key(app: &Application, directory: &ContractDirectory) -> Option<Secret> {
+    use crate::modules::api_keys::{ApiKeyContext, ApiKeyService};
+    if !directory.api_keys.load(std::sync::atomic::Ordering::SeqCst) {
+        return None;
+    }
+    let service: Arc<ApiKeyService> = app.resolve::<ApiKeyService>().await.into();
+    service
+        .create_api_key(ApiKeyContext {
+            owner_type: "tenant".to_owned(),
+            owner_id: "contract".to_owned(),
+            name: "contract harness".to_owned(),
+            scopes: vec!["ping".to_owned()],
+            claims: serde_json::Map::new(),
+            expires_at: None,
+            allowed_ips: None,
+            created_by_type: None,
+            created_by_id: None,
+        })
+        .await
+        .ok()
+        .map(|made| made.plaintext_key)
+}
+
+#[cfg(not(feature = "api-keys"))]
+async fn seed_api_key(_app: &Application, _directory: &ContractDirectory) -> Option<Secret> {
+    None
 }
 
 trait OrDefaultUser {
@@ -662,6 +812,7 @@ impl OrDefaultUser for Option<(String, ContractUser)> {
                 ContractUser {
                     id: String::new(),
                     password: Secret::new(""),
+                    hashed: None,
                 },
             )
         })

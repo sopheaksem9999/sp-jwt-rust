@@ -203,3 +203,44 @@ required-features = ["sessions"]
 [[test]]
 name = "session_sql_live_databases"
 required-features = ["sessions"]
+
+# SPAPI-45 (account security, API keys, Phase 2 gate).
+[[test]]
+name = "account_store"
+required-features = ["account"]
+
+[[test]]
+name = "email_verification"
+required-features = ["account"]
+
+[[test]]
+name = "password_reset"
+required-features = ["account"]
+
+[[test]]
+name = "api_key_create_validate"
+required-features = ["api-keys"]
+
+[[test]]
+name = "api_key_rotate_revoke"
+required-features = ["api-keys"]
+
+[[test]]
+name = "api_key_middleware"
+required-features = ["api-keys"]
+
+[[test]]
+name = "account_apikey_sql"
+required-features = ["account", "api-keys"]
+
+[[test]]
+name = "account_apikey_validate"
+required-features = ["account", "api-keys"]
+
+[[test]]
+name = "account_contract"
+required-features = ["account", "api-keys"]
+
+[[test]]
+name = "phase2_gate"
+required-features = ["account", "api-keys", "mfa", "first-factor-otp", "sessions"]
