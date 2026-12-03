@@ -52,8 +52,8 @@ pub use signing::{
     SpAlgorithm, generate_pair,
 };
 pub use token::{
-    AccessClaims, DeviceHistory, JwtCodec, NewAccessClaims, RefreshTokenString, TokenPair,
-    TokenService, TokenSubject,
+    AccessClaims, DeviceHistory, JwtCodec, LastUsedThrottle, NewAccessClaims, RefreshTokenString,
+    TokenPair, TokenService, TokenSubject,
 };
 
 pub use store::{

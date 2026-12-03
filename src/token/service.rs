@@ -11,13 +11,15 @@ use uuid::Uuid;
 use super::claims::{NewAccessClaims, TokenSubject};
 use super::codec::JwtCodec;
 use super::pair::TokenPair;
+use super::throttle::LastUsedThrottle;
 use crate::clock::Clock;
 use crate::config::{ReuseDetection, SpJwtConfig};
 use crate::contracts::{
-    JwtSubject, SubjectResolver, TokenContext, TokenContextValidator, validate_scopes,
+    JwtPrincipal, JwtSubject, SubjectResolver, TokenContext, TokenContextValidator, validate_scopes,
 };
 use crate::error::{BoxFuture, SpJwtError, SpJwtResult};
 use crate::events::{EventSink, SpJwtEvent};
+use crate::guards::AccessTokenAuthenticator;
 use crate::secret::Secret;
 use crate::security::{SecretHasher, to_hex};
 use crate::store::{AccessTokenRecord, IssuedRows, RefreshTokenRecord, TokenStore};
@@ -291,5 +293,55 @@ impl TokenService {
             });
         }
         Ok(pair)
+    }
+}
+
+impl TokenService {
+    /// Verifies the JWT (signature, algorithm, `iss`, `aud`, times) and then checks the row:
+    /// present, not revoked, `expires_at + skew` still ahead, and `sub`, `sid` and `scopes` of
+    /// the token equal the row's (a token whose claims disagree with its row is refused).
+    /// Everything that is not a valid, live token is `Unauthenticated`.
+    pub async fn validate_access_token(&self, jwt: &str) -> SpJwtResult<AccessTokenRecord> {
+        let claims = self.codec.verify(jwt)?;
+        let row = self
+            .store
+            .find_access(claims.jti)
+            .await?
+            .ok_or(SpJwtError::Unauthenticated)?;
+        let now = self.clock.now_unix();
+        if row.revoked_at.is_some()
+            || now > row.expires_at.saturating_add(self.settings.skew)
+            || row.user_id != claims.sub
+            || row.session_id != claims.sid
+            || row.scopes != claims.scopes
+        {
+            return Err(SpJwtError::Unauthenticated);
+        }
+        Ok(row)
+    }
+}
+
+impl AccessTokenAuthenticator for TokenService {
+    fn authenticate<'a>(&'a self, bearer: &'a str) -> BoxFuture<'a, SpJwtResult<JwtPrincipal>> {
+        Box::pin(async move {
+            let row = self.validate_access_token(bearer).await?;
+            let now = self.clock.now_unix();
+            if LastUsedThrottle::due(
+                row.last_used_at,
+                self.settings.last_used_interval_minutes,
+                now,
+            ) {
+                // A failed bookkeeping write never fails authentication.
+                let _ = self.store.touch_last_used(row.id, now).await;
+            }
+            Ok(JwtPrincipal {
+                subject_id: row.user_id,
+                subject_type: row.user_type,
+                session_id: row.session_id,
+                token_id: row.id,
+                scopes: row.scopes,
+                claims: row.claims,
+            })
+        })
     }
 }
