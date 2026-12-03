@@ -395,10 +395,10 @@ impl TokenService {
             .resolver
             .as_ref()
             .ok_or_else(|| SpJwtError::Config("subject resolver is not configured".into()))?;
-        match resolver.find(&row.user_type, &row.user_id).await? {
-            Some(subject) if subject.jwt_subject_id() == row.user_id => {}
+        let subject = match resolver.find(&row.user_type, &row.user_id).await? {
+            Some(subject) if subject.jwt_subject_id() == row.user_id => subject,
             _ => return Err(SpJwtError::Unauthenticated),
-        }
+        };
 
         let previous = self.store.find_access(row.access_token_id).await?;
         let (scopes, claims, ctx_subject, audience, device_id, device_name, metadata) =
@@ -437,16 +437,47 @@ impl TokenService {
                 }),
                 _ => None,
             });
+        let effective_subject = ctx_subject.or(kept_subject);
+        let effective_audience =
+            audience.or_else(|| previous.as_ref().and_then(|a| a.audience.clone()));
+        let effective_device_id =
+            device_id.or_else(|| previous.as_ref().and_then(|a| a.device_id.clone()));
+        let effective_device_name =
+            device_name.or_else(|| previous.as_ref().and_then(|a| a.device_name.clone()));
+
+        // Validators run on every issue, refresh included (PHP parity): a blocked account
+        // cannot keep refreshing. A refusal consumes nothing.
+        if !self.validators.is_empty() {
+            let check = TokenContext {
+                scopes: scopes.clone(),
+                claims: claims.clone(),
+                subject_type: effective_subject.as_ref().map(|s| s.subject_type.clone()),
+                subject_id: effective_subject.as_ref().map(|s| s.id.clone()),
+                audience: effective_audience.clone(),
+                device_id: effective_device_id.clone(),
+                device_name: effective_device_name.clone(),
+                session_id: Some(row.session_id),
+                metadata: metadata
+                    .as_ref()
+                    .map(|c| c.metadata.clone())
+                    .unwrap_or_default(),
+            };
+            for validator in &self.validators {
+                if validator.validate(&*subject, &check).await.is_err() {
+                    return Err(SpJwtError::Unauthenticated);
+                }
+            }
+        }
+
         let (next, pair) = self.build_pair(PairInput {
             user_type: row.user_type.clone(),
             user_id: row.user_id.clone(),
             scopes,
             claims,
-            subject: ctx_subject.or(kept_subject),
-            audience: audience.or_else(|| previous.as_ref().and_then(|a| a.audience.clone())),
-            device_id: device_id.or_else(|| previous.as_ref().and_then(|a| a.device_id.clone())),
-            device_name: device_name
-                .or_else(|| previous.as_ref().and_then(|a| a.device_name.clone())),
+            subject: effective_subject,
+            audience: effective_audience,
+            device_id: effective_device_id,
+            device_name: effective_device_name,
             session_id: row.session_id,
             ip_address: metadata
                 .as_ref()

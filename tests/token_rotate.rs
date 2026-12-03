@@ -698,3 +698,62 @@ async fn unknown_id_costs_one_dummy_hmac_and_a_known_id_does_not() {
     assert!(rotated(&r, old.refresh_token.expose()).await.is_ok());
     assert_eq!(r.service.dummy_verify_count(), 1);
 }
+
+struct BlockUser(&'static str);
+
+impl sp_jwt_rust::TokenContextValidator for BlockUser {
+    fn validate<'a>(
+        &'a self,
+        subject: &'a dyn JwtSubject,
+        _ctx: &'a TokenContext,
+    ) -> BoxFuture<'a, SpJwtResult<()>> {
+        let blocked = subject.jwt_subject_id() == self.0;
+        Box::pin(async move {
+            if blocked {
+                Err(SpJwtError::Forbidden)
+            } else {
+                Ok(())
+            }
+        })
+    }
+}
+
+#[tokio::test]
+async fn validator_blocking_refresh_leaves_old_token_unconsumed_and_ok_path_still_rotates() {
+    let r = rig();
+    let blocked = issue_for(&r, "1", None).await;
+    let fine = issue_for(&r, "2", None).await;
+    let service = sp_jwt_rust::testing::token_service_with(
+        &r.cfg,
+        r.clock.clone(),
+        r.store.clone(),
+        r.events.clone(),
+    )
+    .with_resolver(r.resolver.clone())
+    .with_validators(vec![Arc::new(BlockUser("1"))]);
+    r.events.clear();
+    assert_eq!(
+        service
+            .rotate_refresh_token(blocked.refresh_token.expose(), None)
+            .await
+            .unwrap_err(),
+        SpJwtError::Unauthenticated
+    );
+    assert!(
+        refresh_row(&r, blocked.refresh_id)
+            .await
+            .revoked_at
+            .is_none()
+    );
+    assert_eq!(r.store.count("rotate"), 0);
+    assert!(r.events.events().is_empty());
+    // another subject passes the same validator and rotates
+    assert!(
+        service
+            .rotate_refresh_token(fine.refresh_token.expose(), None)
+            .await
+            .is_ok()
+    );
+    // the unblocked (validator-free) service still accepts the first token: it was not burned
+    assert!(rotated(&r, blocked.refresh_token.expose()).await.is_ok());
+}
