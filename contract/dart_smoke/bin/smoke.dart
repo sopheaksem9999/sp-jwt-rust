@@ -3,12 +3,15 @@
 // token or code. Exits non-zero on the first failed expectation. When SP_CONTRACT_MFA_EMAIL and
 // SP_CONTRACT_MFA_PASSWORD are set (the harness runs with CONTRACT_MFA=1) it also drives the
 // OTP second factor, and the first-factor OTP sign-in when the harness runs with
-// CONTRACT_OTP=1 (SP_CONTRACT_OTP_DESTINATION and SP_CONTRACT_OTP_CODE).
+// CONTRACT_OTP=1 (SP_CONTRACT_OTP_DESTINATION and SP_CONTRACT_OTP_CODE). With
+// SP_CONTRACT_SESSIONS=1 (the gate sets it when the harness runs with CONTRACT_SESSIONS=1) it
+// lists the user's sessions and revokes the others.
 import 'dart:io';
 
 import 'package:dio/dio.dart';
 import 'package:sp_jwt_auth/mfa.dart';
 import 'package:sp_jwt_auth/otp.dart';
+import 'package:sp_jwt_auth/sessions.dart';
 import 'package:sp_jwt_auth/sp_jwt_auth.dart';
 
 void expect(bool ok, String what) {
@@ -123,6 +126,34 @@ Future<void> main() async {
   expect(await refreshStatus(liveRefresh) == 401, 'logout revoked the session');
 
   stdout.writeln('OK login/refresh/reuse/logout');
+
+  // Sessions: list and revoke-others (only against a harness started with CONTRACT_SESSIONS=1)
+  if (Platform.environment['SP_CONTRACT_SESSIONS'] != '1') {
+    stdout.writeln('SKIP sessions (no SP_CONTRACT_SESSIONS)');
+  } else {
+    final otherStore = MemoryTokenStore();
+    await client(otherStore).login(credentials);
+    final otherRefresh = (await otherStore.read())?.refreshToken ?? '';
+    final storeS = MemoryTokenStore();
+    final authS = client(storeS);
+    await authS.login(credentials);
+    final sessions = SessionsModule(authS, host: SessionsHost.spJwtAuth);
+    final listed = await sessions.list();
+    expect(listed.length >= 2, 'the user has at least two sessions');
+    expect(
+      listed.where((s) => s['current'] == true).length == 1,
+      'exactly one session is current',
+    );
+    await sessions.revokeOthers();
+    final after = await sessions.list();
+    expect(after.length == 1, 'revoke-others leaves one session');
+    expect(after.single['current'] == true, 'the remaining session is current');
+    expect(
+      await refreshStatus(otherRefresh) == 401,
+      'a revoked session cannot refresh',
+    );
+    stdout.writeln('OK sessions list/revoke-others');
+  }
 
   // First-factor OTP sign-in (only against a harness started with CONTRACT_OTP=1)
   final otpDestination =

@@ -193,6 +193,10 @@ name = "session_validate"
 required-features = ["sessions"]
 
 [[test]]
+name = "session_contract"
+required-features = ["sessions", "testing"]
+
+[[test]]
 name = "session_sql_dialect_snapshots"
 required-features = ["sessions"]
 
