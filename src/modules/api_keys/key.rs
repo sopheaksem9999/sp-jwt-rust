@@ -95,9 +95,13 @@ pub(crate) fn random_secret(bytes: usize) -> Secret {
     Secret::new(to_hex(&buf))
 }
 
-/// First 18 characters, `...`, last 4 characters (PHP `key_preview`; ASCII by construction).
+/// First `min(18, length of "<prefix>_<env>_<public id>.")` characters, `...`, last 4 characters
+/// (PHP `key_preview`; ASCII by construction). The head stops at the `.`, so with a short
+/// prefix, environment or public id it never reaches into the secret; the last four secret
+/// characters are the only ones shown.
 pub(crate) fn key_preview(plaintext: &str) -> String {
-    let head: String = plaintext.chars().take(18).collect();
+    let head_len = plaintext.find('.').map_or(0, |dot| dot + 1).min(18);
+    let head: String = plaintext.chars().take(head_len).collect();
     let count = plaintext.chars().count();
     let tail: String = plaintext.chars().skip(count.saturating_sub(4)).collect();
     format!("{head}...{tail}")
@@ -106,6 +110,20 @@ pub(crate) fn key_preview(plaintext: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn key_preview_never_reaches_into_the_secret_beyond_the_last_four() {
+        // short prefix/env/public id: the head is `k_p_abcdefgh.` (13 characters), not 18
+        let key = "k_p_abcdefgh.0123456789abcdef0123456789abcdef";
+        assert_eq!(key_preview(key), "k_p_abcdefgh....cdef");
+        // default shape: 18 characters of `spak_live_<public id>` then the last four
+        let key = "spak_live_abcdefghij012345.0123456789abcdef0123456789abcdef";
+        assert_eq!(key_preview(key), "spak_live_abcdefgh...cdef");
+        // every secret character other than the last four stays out
+        let secret = "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz";
+        let key = format!("k_p_abcdefgh.{secret}");
+        assert_eq!(key_preview(&key).matches('z').count(), 4);
+    }
 
     #[test]
     fn public_id_sampling_is_uniform_bytes_at_or_above_252_are_rejected() {
