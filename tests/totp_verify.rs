@@ -656,6 +656,29 @@ async fn regenerate_needs_proof_and_old_codes_stop_working() {
 }
 
 #[tokio::test]
+async fn a_recovery_code_with_the_right_length_but_a_foreign_alphabet_spends_no_attempt() {
+    let (r, _, codes) = fresh().await;
+    let ch = r.challenge_for("1").await;
+    // Same length and dash as a real code, but `i`, `l`, `o`, `0` and `1` are never generated.
+    let shaped = "iiiil-oo011";
+    assert_eq!(shaped.len(), codes[0].len());
+    for _ in 0..10 {
+        assert!(is_unauth(r.totp.verify_recovery_code(&ch, shaped).await));
+        assert!(is_unauth(
+            r.totp.disable(&TestSubject::new("1"), shaped).await
+        ));
+    }
+    assert_eq!(count_failed(&r).await, 0);
+    assert_eq!(r.factor("1").await.locked_until, None);
+    // A well-formed wrong one does spend an attempt (the contrast that makes the above mean it).
+    let well_formed = "aaaaa-aaaaa";
+    assert!(is_unauth(
+        r.totp.verify_recovery_code(&ch, well_formed).await
+    ));
+    assert_eq!(count_failed(&r).await, 1);
+}
+
+#[tokio::test]
 async fn events_carry_ids_only_and_never_a_code() {
     let (r, secret, codes) = fresh().await;
     let c = current(&r);
