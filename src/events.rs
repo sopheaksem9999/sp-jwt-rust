@@ -49,6 +49,82 @@ pub enum SpJwtEvent {
         access_token_id: Uuid,
         session_id: Uuid,
     },
+    MfaChallengeCreated {
+        challenge_id: Uuid,
+        session_id: Uuid,
+        subject_type: String,
+        subject_id: String,
+    },
+    MfaChallengeCompleted {
+        challenge_id: Uuid,
+        subject_type: String,
+        subject_id: String,
+    },
+    TotpEnrolled {
+        factor_id: Uuid,
+        subject_type: String,
+        subject_id: String,
+    },
+    TotpConfirmed {
+        factor_id: Uuid,
+        subject_type: String,
+        subject_id: String,
+    },
+    TotpDisabled {
+        factor_id: Uuid,
+        subject_type: String,
+        subject_id: String,
+    },
+    TotpCodeFailed {
+        factor_id: Uuid,
+        subject_type: String,
+        subject_id: String,
+    },
+    TotpLocked {
+        factor_id: Uuid,
+        subject_type: String,
+        subject_id: String,
+    },
+    TotpRecoveryCodeUsed {
+        factor_id: Uuid,
+        subject_type: String,
+        subject_id: String,
+    },
+    OtpCodeCreated {
+        otp_id: Uuid,
+        challenge_id: Option<Uuid>,
+    },
+    /// `delivered` is `None` for a legacy sender, whose outcome is unknown.
+    OtpCodeSent {
+        otp_id: Uuid,
+        challenge_id: Option<Uuid>,
+        delivered: Option<bool>,
+    },
+    OtpCodeResent {
+        otp_id: Uuid,
+        challenge_id: Option<Uuid>,
+    },
+    OtpCodeVerified {
+        otp_id: Uuid,
+        challenge_id: Option<Uuid>,
+    },
+    OtpCodeFailed {
+        otp_id: Uuid,
+        challenge_id: Option<Uuid>,
+    },
+    OtpCodeExpired {
+        otp_id: Uuid,
+    },
+    OtpCodeLocked {
+        otp_id: Uuid,
+        challenge_id: Option<Uuid>,
+    },
+    /// `reason` is the sender-supplied failure reason or a fixed error-kind string, never an
+    /// error message.
+    OtpDeliveryFailed {
+        otp_id: Uuid,
+        reason: String,
+    },
 }
 
 /// Where events go. Dispatch is synchronous and must not fail: a sink that cannot deliver
@@ -76,6 +152,22 @@ impl SpJwtEvent {
             Self::AllUserTokensRevoked { .. } => "AllUserTokensRevoked",
             Self::SessionRevoked { .. } => "SessionRevoked",
             Self::NewDeviceLogin { .. } => "NewDeviceLogin",
+            Self::MfaChallengeCreated { .. } => "MfaChallengeCreated",
+            Self::MfaChallengeCompleted { .. } => "MfaChallengeCompleted",
+            Self::TotpEnrolled { .. } => "TotpEnrolled",
+            Self::TotpConfirmed { .. } => "TotpConfirmed",
+            Self::TotpDisabled { .. } => "TotpDisabled",
+            Self::TotpCodeFailed { .. } => "TotpCodeFailed",
+            Self::TotpLocked { .. } => "TotpLocked",
+            Self::TotpRecoveryCodeUsed { .. } => "TotpRecoveryCodeUsed",
+            Self::OtpCodeCreated { .. } => "OtpCodeCreated",
+            Self::OtpCodeSent { .. } => "OtpCodeSent",
+            Self::OtpCodeResent { .. } => "OtpCodeResent",
+            Self::OtpCodeVerified { .. } => "OtpCodeVerified",
+            Self::OtpCodeFailed { .. } => "OtpCodeFailed",
+            Self::OtpCodeExpired { .. } => "OtpCodeExpired",
+            Self::OtpCodeLocked { .. } => "OtpCodeLocked",
+            Self::OtpDeliveryFailed { .. } => "OtpDeliveryFailed",
         }
     }
 }

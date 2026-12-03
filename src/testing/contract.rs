@@ -45,6 +45,11 @@ use crate::token::TokenService;
 /// The seeded user (overridable with `SP_CONTRACT_USER_EMAIL`).
 pub const CONTRACT_USER_EMAIL: &str = "contract@example.test";
 
+/// The seeded user whose login asks for a second factor (overridable with
+/// `SP_CONTRACT_MFA_EMAIL`; only with `CONTRACT_MFA=1`).
+#[cfg(feature = "mfa")]
+pub const CONTRACT_MFA_EMAIL: &str = "mfa@example.test";
+
 /// The port `contract_server` listens on unless `--port` says otherwise.
 pub const DEFAULT_CONTRACT_PORT: u16 = 18000;
 
@@ -92,18 +97,25 @@ pub struct ContractEnv {
     pub access_token: Secret,
     pub user_email: String,
     pub user_password: Secret,
+    /// The second seeded user (a login that asks for a second factor), when `CONTRACT_MFA=1`.
+    pub mfa_user: Option<(String, Secret)>,
 }
 
 impl ContractEnv {
     /// `KEY=value` lines for `--print-env`. Contains secrets: print only on request.
     pub fn lines(&self) -> Vec<String> {
-        vec![
+        let mut lines = vec![
             format!("SP_CONTRACT_URL={}", self.base_url),
             format!("SP_CONTRACT_TOKEN={}", self.access_token.expose()),
             format!("SP_CONTRACT_ISSUER={}", self.issuer),
             format!("SP_CONTRACT_USER_EMAIL={}", self.user_email),
             format!("SP_CONTRACT_USER_PASSWORD={}", self.user_password.expose()),
-        ]
+        ];
+        if let Some((email, password)) = &self.mfa_user {
+            lines.push(format!("SP_CONTRACT_MFA_EMAIL={email}"));
+            lines.push(format!("SP_CONTRACT_MFA_PASSWORD={}", password.expose()));
+        }
+        lines
     }
 }
 
@@ -115,6 +127,7 @@ impl fmt::Debug for ContractEnv {
             .field("access_token", &"[redacted]")
             .field("user_email", &self.user_email)
             .field("user_password", &"[redacted]")
+            .field("mfa_user", &self.mfa_user.as_ref().map(|(e, _)| e))
             .finish()
     }
 }
@@ -124,6 +137,10 @@ pub struct ContractDirectory {
     issuer: String,
     users: Mutex<HashMap<String, ContractUser>>,
     resolver: StaticSubjectResolver,
+    /// The seeded base user (the one `seed_contract_user` logs in).
+    primary: Mutex<Option<String>>,
+    /// The seeded user whose login asks for a second factor (`CONTRACT_MFA=1`).
+    mfa: Mutex<Option<String>>,
 }
 
 #[derive(Clone)]
@@ -138,7 +155,18 @@ impl ContractDirectory {
             issuer: issuer.to_owned(),
             users: Mutex::new(HashMap::new()),
             resolver: StaticSubjectResolver::new(),
+            primary: Mutex::new(None),
+            mfa: Mutex::new(None),
         }
+    }
+
+    /// Whether `email` is the seeded user whose login asks for a second factor.
+    #[cfg_attr(not(feature = "mfa"), allow(dead_code))]
+    fn is_mfa_user(&self, email: &str) -> bool {
+        self.mfa
+            .lock()
+            .ok()
+            .is_some_and(|mfa| mfa.as_deref() == Some(email))
     }
 
     fn add(&self, email: &str, password: Secret) -> String {
@@ -172,7 +200,7 @@ impl ContractDirectory {
         }
     }
 
-    fn email_of(&self, id: &str) -> Option<String> {
+    pub(super) fn email_of(&self, id: &str) -> Option<String> {
         let users = self.users.lock().ok()?;
         users
             .iter()
@@ -248,18 +276,18 @@ fn no_store(mut response: Response) -> Response {
     response
 }
 
-fn json_response(status: u16, body: &Value) -> Response {
+pub(super) fn json_response(status: u16, body: &Value) -> Response {
     no_store(Json(body).into_response().with_status(status))
 }
 
-fn unauthenticated() -> Response {
+pub(super) fn unauthenticated() -> Response {
     json_response(
         401,
         &failure_body(&ResponseEnvelopeMode::Raw, 401, "Unauthenticated."),
     )
 }
 
-fn server_error() -> Response {
+pub(super) fn server_error() -> Response {
     json_response(
         500,
         &failure_body(&ResponseEnvelopeMode::Raw, 500, "Server Error."),
@@ -294,15 +322,31 @@ async fn login(
     let Some(id) = directory.authenticate(&email, &password) else {
         return unauthenticated();
     };
+    #[cfg(feature = "mfa")]
+    if directory.is_mfa_user(&email) {
+        return super::contract_mfa::start_challenge(&services, &id, &email).await;
+    }
+    let Ok(context) = TokenContext::new() else {
+        return server_error();
+    };
+    issue_login_response(&services, &tokens, &id, &email, context).await
+}
+
+/// The `{user, token}` answer of a completed login (first or second step), with the refresh
+/// cookie when the transport asks for one.
+pub(super) async fn issue_login_response(
+    services: &SpJwtServices,
+    tokens: &TokenService,
+    id: &str,
+    email: &str,
+    context: TokenContext,
+) -> Response {
     let Ok(cookie) = RefreshCookie::new(&services.config.token_endpoints) else {
         return server_error();
     };
     let cookie = cookie.with_clock(services.clock.clone());
-    let Ok(context) = TokenContext::new() else {
-        return server_error();
-    };
     let Ok(pair) = tokens
-        .issue_token_pair(&TestSubject::new(&id), context)
+        .issue_token_pair(&TestSubject::new(id), context)
         .await
     else {
         return server_error();
@@ -349,7 +393,24 @@ pub fn contract_app_with(flags: ContractFlags) -> Application {
 /// The harness application with an explicit `issuer` and refresh `transport` (`body`, `cookie`
 /// or `both`; anything else is `body`). Panics only when the in-process crypto is unusable.
 pub fn contract_app_for(flags: ContractFlags, issuer: &str, transport: &str) -> Application {
-    let _ = flags; // Phase 1 wires the base suites only.
+    // The harness answers the JS resend contract right after a login, as the PHP host does
+    // (PHP never enforced a resend cooldown); the package default is enforced elsewhere.
+    contract_app_mfa(flags, issuer, transport, 0)
+}
+
+/// Like [`contract_app_for`] with the OTP resend cooldown (seconds) the MFA routes enforce.
+pub fn contract_app_mfa(
+    flags: ContractFlags,
+    issuer: &str,
+    transport: &str,
+    resend_cooldown_secs: i64,
+) -> Application {
+    #[cfg(not(feature = "mfa"))]
+    assert!(
+        !flags.mfa,
+        "CONTRACT_MFA=1 needs the `mfa` feature (cargo run --features testing,mfa ...)"
+    );
+    let _ = (flags, resend_cooldown_secs);
     let transport = match transport {
         "cookie" => RefreshTransport::Cookie,
         "both" => RefreshTransport::Both,
@@ -366,21 +427,49 @@ pub fn contract_app_for(flags: ContractFlags, issuer: &str, transport: &str) -> 
         .filter(|p| !p.is_empty())
         .unwrap_or_else(|| random_hex(16));
     directory.add(&email, Secret::new(password));
+    if let Ok(mut primary) = directory.primary.lock() {
+        *primary = Some(email);
+    }
+    #[cfg(feature = "mfa")]
+    if flags.mfa {
+        let mfa_email = std::env::var("SP_CONTRACT_MFA_EMAIL")
+            .ok()
+            .filter(|e| !e.trim().is_empty())
+            .unwrap_or_else(|| CONTRACT_MFA_EMAIL.to_owned());
+        let mfa_password = std::env::var("SP_CONTRACT_MFA_PASSWORD")
+            .ok()
+            .filter(|p| !p.is_empty())
+            .unwrap_or_else(|| random_hex(16));
+        directory.add(&mfa_email, Secret::new(mfa_password));
+        if let Ok(mut mfa) = directory.mfa.lock() {
+            *mfa = Some(mfa_email);
+        }
+    }
 
-    let provider = SpJwtRustServiceProvider::new().with_subject_resolver(directory.clone());
+    #[allow(unused_mut)]
+    let mut provider = SpJwtRustServiceProvider::new().with_subject_resolver(directory.clone());
+    #[cfg(feature = "mfa")]
+    let capture = Arc::new(super::contract_mfa::OtpCapture::default());
+    #[cfg(feature = "mfa")]
+    if flags.mfa {
+        provider = provider.with_otp_sender(capture.clone());
+    }
     let config_issuer = issuer.clone();
     let services_directory = directory.clone();
     bare_builder(provider)
         .with_config(move |config, _| {
-            apply_contract_config(
-                config.section_mut::<SpJwtConfig>(),
-                &config_issuer,
-                transport,
-            );
+            let cfg = config.section_mut::<SpJwtConfig>();
+            apply_contract_config(cfg, &config_issuer, transport);
+            #[cfg(feature = "mfa")]
+            if flags.mfa {
+                super::contract_mfa::configure(cfg, resend_cooldown_secs);
+            }
         })
         .with_services(move |app| {
             app.instance_as(services_directory);
-            app.routing().routes(|route| {
+            #[cfg(feature = "mfa")]
+            app.instance_as(capture);
+            app.routing().routes(move |route| {
                 route
                     .post("/auth/login", login)
                     .middleware(LimitBody::bytes(MAX_LOGIN_BODY));
@@ -391,6 +480,20 @@ pub fn contract_app_for(flags: ContractFlags, issuer: &str, transport: &str) -> 
                     "/auth/logout",
                     ResponseEnvelopeMode::Raw,
                 );
+                #[cfg(feature = "mfa")]
+                if flags.mfa {
+                    route
+                        .post("/auth/login/2fa", super::contract_mfa::login_2fa)
+                        .middleware(LimitBody::bytes(MAX_LOGIN_BODY));
+                    // The Dart client's `MfaModule.verify` posts here.
+                    route
+                        .post("/auth/mfa/verify", super::contract_mfa::login_2fa)
+                        .middleware(LimitBody::bytes(MAX_LOGIN_BODY));
+                    route
+                        .post("/auth/login/2fa/resend", super::contract_mfa::resend)
+                        .middleware(LimitBody::bytes(MAX_LOGIN_BODY));
+                    route.get("/__contract/last-otp", super::contract_mfa::last_otp);
+                }
             });
         })
         .create()
@@ -401,12 +504,29 @@ pub fn contract_app_for(flags: ContractFlags, issuer: &str, transport: &str) -> 
 pub async fn seed_contract_user(app: &Application) -> ContractEnv {
     let directory: Arc<ContractDirectory> = app.resolve::<ContractDirectory>().await.into();
     let tokens: Arc<TokenService> = app.resolve::<TokenService>().await.into();
+    let primary = directory.primary.lock().ok().and_then(|p| p.clone());
     let (email, user) = directory
         .users
         .lock()
         .ok()
-        .and_then(|users| users.iter().next().map(|(e, u)| (e.clone(), u.clone())))
+        .and_then(|users| {
+            primary
+                .and_then(|email| users.get(&email).map(|u| (email, u.clone())))
+                .or_else(|| users.iter().next().map(|(e, u)| (e.clone(), u.clone())))
+        })
         .unwrap_or_default_user();
+    let mfa_user = directory
+        .mfa
+        .lock()
+        .ok()
+        .and_then(|m| m.clone())
+        .and_then(|email| {
+            directory
+                .users
+                .lock()
+                .ok()
+                .and_then(|users| users.get(&email).map(|u| (email, u.password.clone())))
+        });
     let access_token = match TokenContext::new() {
         Ok(context) => tokens
             .issue_token_pair(&TestSubject::new(&user.id), context)
@@ -421,6 +541,7 @@ pub async fn seed_contract_user(app: &Application) -> ContractEnv {
         access_token,
         user_email: email,
         user_password: user.password,
+        mfa_user,
     }
 }
 

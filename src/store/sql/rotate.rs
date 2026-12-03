@@ -96,7 +96,7 @@ fn query_error() -> SpJwtError {
     SpJwtError::Store("token store query failed".into())
 }
 
-pub(super) fn recover(error: &laravel::Error) -> SpJwtError {
+pub(crate) fn recover(error: &laravel::Error) -> SpJwtError {
     error
         .downcast_ref::<SpJwtError>()
         .cloned()

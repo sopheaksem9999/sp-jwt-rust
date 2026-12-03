@@ -9,22 +9,28 @@ mod dialect;
 mod rotate;
 mod rows;
 
+pub(crate) use self::rows::ts;
+#[cfg(feature = "mfa")]
+pub(crate) use self::rows::{get, json_strings, opt_ts, read_ts, required_ts};
+
 use laravel::db::AnyConnection;
 use laravel::db::sqlx::AssertSqlSafe;
 use uuid::Uuid;
 
 pub use dialect::Dialect;
 pub use rotate::RotateSql;
+#[cfg(feature = "mfa")]
+pub(crate) use rotate::recover;
 
 use self::rows::{
     ACCESS, REFRESH, access_from_row, bind_access, bind_refresh, insert_access, insert_refresh,
-    refresh_from_row, select_access, select_refresh, ts,
+    refresh_from_row, select_access, select_refresh,
 };
 use super::{AccessTokenRecord, IssuedRows, RefreshTokenRecord, RotateOutcome, TokenStore};
 use crate::error::{BoxFuture, SpJwtError, SpJwtResult};
 
 /// Retries of a transaction cancelled by a deadlock, serialization failure or SQLite `BUSY`.
-const ATTEMPTS: u32 = 3;
+pub(crate) const ATTEMPTS: u32 = 3;
 
 /// Token rows in `sp_jwt_access_tokens` / `sp_jwt_refresh_tokens`.
 #[derive(Debug, Clone)]
@@ -47,21 +53,26 @@ impl SqlTokenStore {
     }
 
     fn conn(&self) -> SpJwtResult<(AnyConnection, Dialect)> {
-        let connection = match &self.connection {
-            Some(name) => laravel::db::connection(name),
-            None => laravel::db::default_connection(),
-        }
-        .map_err(|_| SpJwtError::Store("the database connection is unavailable".into()))?;
-        let dialect = Dialect::from_driver(connection.driver());
-        Ok((connection, dialect))
+        connect(self.connection.as_deref())
     }
+}
+
+/// The named (or default) connection and its dialect. Shared by the SQL stores of the modules.
+pub(crate) fn connect(name: Option<&str>) -> SpJwtResult<(AnyConnection, Dialect)> {
+    let connection = match name {
+        Some(name) => laravel::db::connection(name),
+        None => laravel::db::default_connection(),
+    }
+    .map_err(|_| SpJwtError::Store("the database connection is unavailable".into()))?;
+    let dialect = Dialect::from_driver(connection.driver());
+    Ok((connection, dialect))
 }
 
 fn query_error() -> SpJwtError {
     SpJwtError::Store("token store query failed".into())
 }
 
-fn sql(text: String) -> AssertSqlSafe<String> {
+pub(crate) fn sql(text: String) -> AssertSqlSafe<String> {
     AssertSqlSafe(text)
 }
 

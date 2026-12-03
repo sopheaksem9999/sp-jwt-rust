@@ -74,7 +74,54 @@ url = { version = "2", optional = true }
 sp-jwt-rust = { path = ".", default-features = false, features = ["testing"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "time", "test-util"] }
 tempfile = "3"
+# Independent RFC 6238 oracle for the TOTP tests (the crate itself uses totp-rs).
+sha1 = "0.10"
 
 [[example]]
 name = "contract_server"
 required-features = ["testing"]
+
+# SPAPI-42 (MFA challenges, OTP and TOTP second factor).
+[[test]]
+name = "otp_primitives"
+required-features = ["mfa"]
+
+[[test]]
+name = "mfa_challenge"
+required-features = ["mfa"]
+
+[[test]]
+name = "mfa_otp"
+required-features = ["mfa"]
+
+[[test]]
+name = "totp_cipher"
+required-features = ["mfa"]
+
+[[test]]
+name = "totp_enrol"
+required-features = ["mfa"]
+
+[[test]]
+name = "totp_verify"
+required-features = ["mfa"]
+
+[[test]]
+name = "mfa_sql"
+required-features = ["mfa"]
+
+[[test]]
+name = "mfa_sql_dialect_snapshots"
+required-features = ["mfa"]
+
+[[test]]
+name = "mfa_sql_live_databases"
+required-features = ["mfa"]
+
+[[test]]
+name = "mfa_validate"
+required-features = ["mfa"]
+
+[[test]]
+name = "mfa_contract"
+required-features = ["mfa"]
