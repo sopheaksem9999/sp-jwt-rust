@@ -282,3 +282,186 @@ fn validate_reports_a_missing_subject_resolver_and_passes_once_bound() {
             .any(|e| e.key == "subject_resolver")
     );
 }
+
+// --- SPAPI-41: token_endpoints checks (cookie, CSRF, prefix, envelope) ------------------
+
+fn endpoints_cfg() -> SpJwtConfig {
+    let mut c = valid_cfg();
+    c.token_endpoints.enabled = true;
+    c
+}
+
+fn report_with_envelopes(cfg: &SpJwtConfig, names: &[&str]) -> ValidationReport {
+    let mut bound = BoundServices::default();
+    bound.insert("token_store");
+    bound.insert("subject_resolver");
+    for name in names {
+        bound.insert(format!("response_envelope:{name}"));
+    }
+    validation_report(&ValidationContext {
+        cfg,
+        env: &AppEnv::new("testing", false),
+        store_kind: cfg.store,
+        bound: &bound,
+    })
+}
+
+#[test]
+fn enabled_token_endpoints_with_defaults_validate_clean() {
+    let r = report(&endpoints_cfg(), &AppEnv::new("testing", false));
+    assert!(r.errors.is_empty(), "{:?}", r.errors);
+    assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+}
+
+#[test]
+fn token_endpoint_cookie_and_prefix_settings_are_checked_when_enabled_without_echoing_values() {
+    const SECRETISH: &str = "evil;value-LEAKCHECK";
+    for (key, edit) in [
+        (
+            "token_endpoints.refresh_cookie.name",
+            Box::new(|c: &mut SpJwtConfig| {
+                c.token_endpoints.refresh_cookie.name = SECRETISH.into();
+            }) as Box<dyn Fn(&mut SpJwtConfig)>,
+        ),
+        (
+            "token_endpoints.refresh_cookie.domain",
+            Box::new(|c| c.token_endpoints.refresh_cookie.domain = Some(SECRETISH.into())),
+        ),
+        (
+            "token_endpoints.refresh_cookie.path",
+            Box::new(|c| c.token_endpoints.refresh_cookie.path = Some(SECRETISH.into())),
+        ),
+        (
+            "token_endpoints.csrf.header",
+            Box::new(|c| c.token_endpoints.csrf.header = SECRETISH.into()),
+        ),
+        (
+            "token_endpoints.csrf.cookie",
+            Box::new(|c| c.token_endpoints.csrf.cookie = SECRETISH.into()),
+        ),
+        (
+            "token_endpoints.route_prefix",
+            Box::new(|c| c.token_endpoints.route_prefix = SECRETISH.into()),
+        ),
+    ] {
+        let mut c = endpoints_cfg();
+        edit(&mut c);
+        let r = report(&c, &AppEnv::new("testing", false));
+        assert!(error_keys(&r).contains(&key), "{key}: {:?}", r.errors);
+        assert!(!r.to_json().to_string().contains("LEAKCHECK"), "{key}");
+        // the same settings are ignored while the endpoints are off
+        c.token_endpoints.enabled = false;
+        let r = report(&c, &AppEnv::new("testing", false));
+        assert!(!error_keys(&r).contains(&key), "{key} (disabled)");
+    }
+}
+
+#[test]
+fn csrf_cookie_name_equal_to_the_refresh_cookie_name_is_an_error() {
+    let mut c = endpoints_cfg();
+    c.token_endpoints.csrf.cookie = c.token_endpoints.refresh_cookie.name.clone();
+    let r = report(&c, &AppEnv::new("testing", false));
+    assert!(error_keys(&r).contains(&"token_endpoints.csrf.cookie"));
+}
+
+#[test]
+fn unregistered_custom_envelope_fails_closed_and_a_registered_one_passes() {
+    let mut c = endpoints_cfg();
+    c.token_endpoints.response_envelope = sp_jwt_rust::ResponseEnvelopeMode::Custom("acme".into());
+    let r = report_with_envelopes(&c, &[]);
+    assert!(error_keys(&r).contains(&"token_endpoints.response_envelope"));
+    assert!(!r.to_json().to_string().contains("acme"));
+    let r = report_with_envelopes(&c, &["acme"]);
+    assert!(r.errors.is_empty(), "{:?}", r.errors);
+    // an envelope registered under another name does not satisfy it
+    assert!(!report_with_envelopes(&c, &["other"]).errors.is_empty());
+    // built-in modes need no registration
+    for mode in [
+        sp_jwt_rust::ResponseEnvelopeMode::Raw,
+        sp_jwt_rust::ResponseEnvelopeMode::Laravel,
+        sp_jwt_rust::ResponseEnvelopeMode::SpApi,
+    ] {
+        c.token_endpoints.response_envelope = mode;
+        assert!(report_with_envelopes(&c, &[]).errors.is_empty());
+    }
+}
+
+#[test]
+fn unknown_transport_and_same_site_warn() {
+    let mut c = endpoints_cfg();
+    c.token_endpoints.refresh_transport_raw = "bogus".into();
+    c.token_endpoints.refresh_cookie.same_site = "bogus".into();
+    let r = report(&c, &AppEnv::new("testing", false));
+    let warning_keys: Vec<_> = r.warnings.iter().map(|w| w.key).collect();
+    assert!(warning_keys.contains(&"token_endpoints.refresh_transport"));
+    assert!(warning_keys.contains(&"token_endpoints.refresh_cookie.same_site"));
+}
+
+#[test]
+fn csrf_disabled_in_cookie_mode_warns() {
+    let mut c = endpoints_cfg();
+    c.token_endpoints.refresh_transport = sp_jwt_rust::RefreshTransport::Cookie;
+    c.token_endpoints.csrf.enabled = false;
+    let r = report(&c, &AppEnv::new("testing", false));
+    assert!(
+        r.warnings
+            .iter()
+            .any(|w| w.key == "token_endpoints.csrf.enabled"),
+        "{:?}",
+        r.warnings
+    );
+    // body transport with CSRF off is fine (CSRF only protects cookie-borne requests)
+    c.token_endpoints.refresh_transport = sp_jwt_rust::RefreshTransport::Body;
+    assert!(
+        !report(&c, &AppEnv::new("testing", false))
+            .warnings
+            .iter()
+            .any(|w| w.key == "token_endpoints.csrf.enabled")
+    );
+}
+
+#[laravel::test]
+async fn boot_refuses_an_invalid_cookie_setting_without_echoing_it() {
+    let err = test_builder(SpJwtRustServiceProvider::new())
+        .with_env("SP_JWT_TOKEN_ENDPOINTS_ENABLED", "true")
+        .with_env("SP_JWT_REFRESH_COOKIE_NAME", "bad name;LEAKCHECK")
+        .create()
+        .boot()
+        .await
+        .expect_err("an invalid cookie name must fail boot closed")
+        .to_string();
+    assert!(err.contains("token_endpoints.refresh_cookie.name"), "{err}");
+    assert!(!err.contains("LEAKCHECK"), "{err}");
+}
+
+#[laravel::test]
+async fn boot_refuses_an_unregistered_custom_envelope_and_accepts_a_registered_one() {
+    let builder = |provider: SpJwtRustServiceProvider| {
+        test_builder(provider)
+            .with_env("SP_JWT_TOKEN_ENDPOINTS_ENABLED", "true")
+            .with_env("SP_JWT_TOKEN_ENDPOINTS_RESPONSE_ENVELOPE", "acme")
+            .create()
+    };
+    let err = builder(SpJwtRustServiceProvider::new())
+        .boot()
+        .await
+        .expect_err("unregistered envelope")
+        .to_string();
+    assert!(err.contains("token_endpoints.response_envelope"), "{err}");
+
+    struct Acme;
+    impl sp_jwt_rust::http::ResponseEnvelope for Acme {
+        fn wrap(&self, payload: serde_json::Value) -> serde_json::Value {
+            json!({ "acme": payload })
+        }
+        fn error(&self, _status: u16, message: &str) -> serde_json::Value {
+            json!({ "acme": message })
+        }
+    }
+    builder(
+        SpJwtRustServiceProvider::new().with_response_envelope("acme", std::sync::Arc::new(Acme)),
+    )
+    .boot()
+    .await
+    .expect("registered envelope boots");
+}

@@ -214,36 +214,43 @@ impl RefreshCookie {
     /// Validates the cookie and header names, the path and the domain; a bad one is a
     /// `Config` error naming the key.
     pub fn new(cfg: &SpTokenEndpointsConfig) -> SpJwtResult<Self> {
+        Self::resolve(cfg).map_err(config_error)
+    }
+
+    /// The config key of the first invalid setting, if any (for `sp-jwt:validate`).
+    pub fn validate(cfg: &SpTokenEndpointsConfig) -> Result<(), &'static str> {
+        Self::resolve(cfg).map(|_| ())
+    }
+
+    fn resolve(cfg: &SpTokenEndpointsConfig) -> Result<Self, &'static str> {
         let rc = &cfg.refresh_cookie;
         if !valid_name(&rc.name) {
-            return Err(config_error("token_endpoints.refresh_cookie.name"));
+            return Err("token_endpoints.refresh_cookie.name");
         }
         if !valid_name(&cfg.csrf.cookie) || cfg.csrf.cookie == rc.name {
-            return Err(config_error("token_endpoints.csrf.cookie"));
+            return Err("token_endpoints.csrf.cookie");
         }
         if !valid_name(&cfg.csrf.header) {
-            return Err(config_error("token_endpoints.csrf.header"));
+            return Err("token_endpoints.csrf.header");
         }
         let csrf_header = HeaderName::from_bytes(cfg.csrf.header.as_bytes())
-            .map_err(|_| config_error("token_endpoints.csrf.header"))?;
+            .map_err(|_| "token_endpoints.csrf.header")?;
         let path = match rc.path.as_deref() {
             Some(p) if !p.is_empty() => p.to_owned(),
             _ => format!("/{}/token", cfg.route_prefix.trim_matches('/')),
         };
         if !valid_path(&path) {
-            return Err(config_error(
-                if rc.path.as_deref().is_some_and(|p| !p.is_empty()) {
-                    "token_endpoints.refresh_cookie.path"
-                } else {
-                    "token_endpoints.route_prefix"
-                },
-            ));
+            return Err(if rc.path.as_deref().is_some_and(|p| !p.is_empty()) {
+                "token_endpoints.refresh_cookie.path"
+            } else {
+                "token_endpoints.route_prefix"
+            });
         }
         let domain = rc.domain.as_deref().filter(|d| !d.is_empty());
         if let Some(domain) = domain
             && !valid_domain(domain)
         {
-            return Err(config_error("token_endpoints.refresh_cookie.domain"));
+            return Err("token_endpoints.refresh_cookie.domain");
         }
         Ok(Self {
             transport: cfg.refresh_transport,

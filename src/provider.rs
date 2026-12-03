@@ -14,6 +14,7 @@ use crate::contracts::{SubjectResolver, TokenContextValidator};
 use crate::error::{SpJwtError, SpJwtResult};
 use crate::events::{EventSink, LaravelEventSink};
 use crate::guards::{AccessTokenAuthenticator, JwtGuard};
+use crate::http::{EnvelopeRegistry, ResponseEnvelope};
 use crate::security::{HashKeyRepository, SecretHasher};
 use crate::signing::{ConfigSigningKeyRepository, SigningKey, SigningKeyRepository};
 use crate::store::{MemoryTokenStore, SqlTokenStore, TokenStore};
@@ -28,6 +29,7 @@ pub struct SpJwtRegistry {
     clock: Option<Arc<dyn Clock>>,
     authenticator: Option<Arc<dyn AccessTokenAuthenticator>>,
     event_sink: Option<Arc<dyn EventSink>>,
+    envelopes: EnvelopeRegistry,
     invocation: Option<Vec<OsString>>,
 }
 
@@ -40,6 +42,7 @@ impl std::fmt::Debug for SpJwtRegistry {
             .field("clock", &self.clock.is_some())
             .field("authenticator", &self.authenticator.is_some())
             .field("event_sink", &self.event_sink.is_some())
+            .field("envelopes", &self.envelopes)
             .finish()
     }
 }
@@ -52,6 +55,8 @@ pub struct SpJwtServices {
     pub resolver: Option<Arc<dyn SubjectResolver>>,
     pub validators: Vec<Arc<dyn TokenContextValidator>>,
     pub authenticator: Option<Arc<dyn AccessTokenAuthenticator>>,
+    /// Host-registered response envelopes by name (`token_endpoints.response_envelope`).
+    pub envelopes: EnvelopeRegistry,
 }
 
 impl std::fmt::Debug for SpJwtServices {
@@ -61,6 +66,7 @@ impl std::fmt::Debug for SpJwtServices {
             .field("resolver", &self.resolver.is_some())
             .field("validators", &self.validators.len())
             .field("authenticator", &self.authenticator.is_some())
+            .field("envelopes", &self.envelopes)
             .finish_non_exhaustive()
     }
 }
@@ -123,6 +129,19 @@ impl SpJwtRustServiceProvider {
     #[must_use]
     pub fn with_event_sink(mut self, sink: Arc<dyn EventSink>) -> Self {
         self.registry.event_sink = Some(sink);
+        self
+    }
+
+    /// Registers a response envelope under `name`, for `SP_JWT_TOKEN_ENDPOINTS_RESPONSE_ENVELOPE=<name>`
+    /// (PHP resolves a class name from the container; here the host registers an implementation).
+    /// A configured name with no registered envelope fails `sp-jwt:validate` and boot closed.
+    #[must_use]
+    pub fn with_response_envelope(
+        mut self,
+        name: impl Into<String>,
+        envelope: Arc<dyn ResponseEnvelope>,
+    ) -> Self {
+        self.registry.envelopes.register(name, envelope);
         self
     }
 
@@ -236,6 +255,9 @@ impl ServiceProvider for SpJwtRustServiceProvider {
         if self.registry.resolver.is_some() {
             bound.insert("subject_resolver");
         }
+        for name in self.registry.envelopes.names() {
+            bound.insert(format!("response_envelope:{name}"));
+        }
         let token_service = HashKeyRepository::new(&config.hash_keys)
             .ok()
             .map(Arc::new)
@@ -258,11 +280,12 @@ impl ServiceProvider for SpJwtRustServiceProvider {
                 app.instance_as(service.clone());
                 service
             });
-        let authenticator: Option<Arc<dyn AccessTokenAuthenticator>> = self
-            .registry
-            .authenticator
-            .clone()
-            .or_else(|| token_service.map(|s| s as Arc<dyn AccessTokenAuthenticator>));
+        let authenticator: Option<Arc<dyn AccessTokenAuthenticator>> =
+            self.registry.authenticator.clone().or_else(|| {
+                token_service
+                    .clone()
+                    .map(|s| s as Arc<dyn AccessTokenAuthenticator>)
+            });
         if authenticator.is_some() {
             bound.insert("authenticator");
         }
@@ -273,8 +296,15 @@ impl ServiceProvider for SpJwtRustServiceProvider {
             resolver: self.registry.resolver.clone(),
             validators: self.registry.validators.clone(),
             authenticator,
+            envelopes: self.registry.envelopes.clone(),
         });
 
+        if let Some(tokens) = token_service {
+            let services = services.clone();
+            app.routing().routes(move |route| {
+                crate::http::register_token_routes(route, services, tokens);
+            });
+        }
         app.instance_as(services.clone());
         app.instance(env);
         app.instance(bound);

@@ -1,6 +1,8 @@
 //! Shared helpers for the SPAPI-40 token tests.
 #![allow(dead_code)]
 
+pub mod http_rig;
+
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
