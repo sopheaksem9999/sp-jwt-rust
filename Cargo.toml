@@ -166,3 +166,8 @@ required-features = ["first-factor-otp"]
 [[test]]
 name = "ffotp_review"
 required-features = ["first-factor-otp"]
+
+# SPAPI-44 (sessions and NewDeviceLogin).
+[[test]]
+name = "session_store_memory"
+required-features = ["sessions"]

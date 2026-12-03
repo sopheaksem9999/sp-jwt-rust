@@ -253,3 +253,203 @@ impl TokenStore for MemoryTokenStore {
         })
     }
 }
+
+#[cfg(feature = "sessions")]
+mod sessions {
+    use std::cmp::Reverse;
+
+    use uuid::Uuid;
+
+    use super::{MemoryTokenStore, State};
+    use crate::error::{BoxFuture, SpJwtResult};
+    use crate::store::session::{SessionRow, SessionStore};
+
+    impl State {
+        /// The session ids of a subject, ascending (a stable order for results).
+        fn subject_sessions(&self, subject_type: &str, subject_id: &str) -> Vec<Uuid> {
+            let mut ids: Vec<Uuid> = self
+                .subjects
+                .get(&(subject_type.to_owned(), subject_id.to_owned()))
+                .map(|s| s.iter().copied().collect())
+                .unwrap_or_default();
+            ids.sort_unstable();
+            ids
+        }
+
+        /// Access rows of the subject's sessions.
+        fn subject_access<'a>(
+            &'a self,
+            subject_type: &'a str,
+            subject_id: &'a str,
+        ) -> impl Iterator<Item = &'a crate::store::AccessTokenRecord> {
+            self.subject_sessions(subject_type, subject_id)
+                .into_iter()
+                .filter_map(|session| self.sessions.get(&session))
+                .flat_map(|(access_ids, _)| access_ids.iter())
+                .filter_map(|id| self.access.get(id))
+                .filter(move |row| row.user_type == subject_type && row.user_id == subject_id)
+        }
+
+        /// Whether the session has a live access or refresh row of the subject.
+        fn has_live_rows(&self, session: Uuid, subject: (&str, &str)) -> bool {
+            let Some((access_ids, refresh_ids)) = self.sessions.get(&session) else {
+                return false;
+            };
+            let mine = |t: &str, i: &str| t == subject.0 && i == subject.1;
+            access_ids
+                .iter()
+                .filter_map(|id| self.access.get(id))
+                .any(|r| r.revoked_at.is_none() && mine(&r.user_type, &r.user_id))
+                || refresh_ids
+                    .iter()
+                    .filter_map(|id| self.refresh.get(id))
+                    .any(|r| r.revoked_at.is_none() && mine(&r.user_type, &r.user_id))
+        }
+    }
+
+    impl SessionStore for MemoryTokenStore {
+        fn active_sessions<'a>(
+            &'a self,
+            subject_type: &'a str,
+            subject_id: &'a str,
+            now: i64,
+            limit: usize,
+        ) -> BoxFuture<'a, SpJwtResult<Vec<SessionRow>>> {
+            Box::pin(async move {
+                let state = self.lock()?;
+                let mut rows = Vec::new();
+                for session in state.subject_sessions(subject_type, subject_id) {
+                    let Some((_, refresh_ids)) = state.sessions.get(&session) else {
+                        continue;
+                    };
+                    // the newest usable refresh row of the session (created_at, then id)
+                    let newest = refresh_ids
+                        .iter()
+                        .filter_map(|id| state.refresh.get(id))
+                        .filter(|r| {
+                            r.user_type == subject_type
+                                && r.user_id == subject_id
+                                && r.revoked_at.is_none()
+                                && r.expires_at > now
+                        })
+                        .max_by_key(|r| (r.created_at, r.id));
+                    let Some(access) = newest
+                        .and_then(|r| state.access.get(&r.access_token_id))
+                        .filter(|a| a.user_type == subject_type && a.user_id == subject_id)
+                    else {
+                        continue;
+                    };
+                    rows.push(SessionRow {
+                        session_id: session,
+                        device_id: access.device_id.clone(),
+                        device_name: access.device_name.clone(),
+                        ip_address: access.ip_address.clone(),
+                        user_agent: access.user_agent.clone(),
+                        last_used_at: access.last_used_at,
+                        created_at: access.created_at,
+                    });
+                }
+                rows.sort_by_key(|r| {
+                    (
+                        Reverse(r.last_used_at.unwrap_or(0)),
+                        Reverse(r.created_at),
+                        r.session_id,
+                    )
+                });
+                rows.truncate(limit);
+                Ok(rows)
+            })
+        }
+
+        fn revoke_owned_session<'a>(
+            &'a self,
+            subject_type: &'a str,
+            subject_id: &'a str,
+            session_id: Uuid,
+            now: i64,
+        ) -> BoxFuture<'a, SpJwtResult<u64>> {
+            Box::pin(async move {
+                // One critical section: both row kinds change together, and only rows that
+                // carry the subject are touched.
+                Ok(self.lock()?.revoke_session_rows(
+                    session_id,
+                    Some((subject_type, subject_id)),
+                    now,
+                ))
+            })
+        }
+
+        fn revoke_device_sessions<'a>(
+            &'a self,
+            subject_type: &'a str,
+            subject_id: &'a str,
+            device_id: &'a str,
+            except_session: Option<Uuid>,
+            now: i64,
+        ) -> BoxFuture<'a, SpJwtResult<Vec<Uuid>>> {
+            Box::pin(async move {
+                let mut state = self.lock()?;
+                let mut on_device: Vec<Uuid> = state
+                    .subject_access(subject_type, subject_id)
+                    .filter(|row| row.device_id.as_deref() == Some(device_id))
+                    .map(|row| row.session_id)
+                    .filter(|session| Some(*session) != except_session)
+                    .collect();
+                on_device.sort_unstable();
+                on_device.dedup();
+                let mut revoked = Vec::new();
+                for session in on_device {
+                    let live = state.has_live_rows(session, (subject_type, subject_id));
+                    state.revoke_session_rows(session, Some((subject_type, subject_id)), now);
+                    if live {
+                        revoked.push(session);
+                    }
+                }
+                Ok(revoked)
+            })
+        }
+
+        fn device_known<'a>(
+            &'a self,
+            subject_type: &'a str,
+            subject_id: &'a str,
+            device_id: &'a str,
+        ) -> BoxFuture<'a, SpJwtResult<bool>> {
+            Box::pin(async move {
+                let state = self.lock()?;
+                Ok(state
+                    .subject_access(subject_type, subject_id)
+                    .any(|row| row.device_id.as_deref() == Some(device_id)))
+            })
+        }
+
+        fn has_login_history<'a>(
+            &'a self,
+            subject_type: &'a str,
+            subject_id: &'a str,
+        ) -> BoxFuture<'a, SpJwtResult<bool>> {
+            Box::pin(async move {
+                let state = self.lock()?;
+                Ok(state
+                    .subject_access(subject_type, subject_id)
+                    .next()
+                    .is_some())
+            })
+        }
+
+        fn ip_ua_known<'a>(
+            &'a self,
+            subject_type: &'a str,
+            subject_id: &'a str,
+            ip: Option<&'a str>,
+            user_agent: Option<&'a str>,
+        ) -> BoxFuture<'a, SpJwtResult<bool>> {
+            Box::pin(async move {
+                let state = self.lock()?;
+                Ok(state.subject_access(subject_type, subject_id).any(|row| {
+                    row.ip_address.as_deref() == ip && row.user_agent.as_deref() == user_agent
+                }))
+            })
+        }
+    }
+}

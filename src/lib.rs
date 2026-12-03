@@ -60,6 +60,8 @@ pub use token::{
     TokenPair, TokenService, TokenSubject,
 };
 
+#[cfg(feature = "sessions")]
+pub use store::session::{SessionRow, SessionStore};
 pub use store::{
     AccessTokenRecord, Dialect, IssuedRows, MemoryTokenStore, RefreshTokenRecord, RotateOutcome,
     SqlTokenStore, TokenStore,
