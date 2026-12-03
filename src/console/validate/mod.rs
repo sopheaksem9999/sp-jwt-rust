@@ -14,6 +14,7 @@ use crate::config::{AppEnv, SpJwtConfig, StoreKind};
 pub use crate::config::{ConfigIssue, Severity};
 
 mod core;
+mod hash_keys;
 mod keys;
 
 /// Capabilities the provider has bound (`"token_store"`, `"otp_sender"`, ...), so checks can
@@ -74,6 +75,7 @@ pub fn validation_report(ctx: &ValidationContext) -> ValidationReport {
     let mut issues = Vec::new();
     core::check(ctx, &mut issues);
     keys::check(ctx, &mut issues);
+    hash_keys::check(ctx, &mut issues);
     // One aggregation line per feature module is added here by the plan that owns it.
     let mut report = ValidationReport::default();
     for issue in issues {

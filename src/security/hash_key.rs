@@ -61,7 +61,7 @@ impl fmt::Debug for HashKey {
 /// the config key only).
 #[derive(Debug, Clone)]
 pub struct HashKeyRepository {
-    active_id: String,
+    active: HashKey,
     keys: BTreeMap<String, HashKey>,
 }
 
@@ -85,23 +85,17 @@ impl HashKeyRepository {
                 },
             );
         }
-        match keys.get(&cfg.active_id) {
-            None => return Err(SpJwtError::Config("hash_keys.active_id".into())),
-            Some(k) if k.state == HashKeyState::Compromised => {
-                return Err(SpJwtError::Config("hash_keys.active_id".into()));
-            }
-            Some(_) => {}
-        }
-        Ok(Self {
-            active_id: cfg.active_id.clone(),
-            keys,
-        })
+        let active = keys
+            .get(&cfg.active_id)
+            .filter(|k| k.state != HashKeyState::Compromised)
+            .cloned()
+            .ok_or_else(|| SpJwtError::Config("hash_keys.active_id".into()))?;
+        Ok(Self { active, keys })
     }
 
     /// The key that hashes new secrets.
     pub fn active(&self) -> &HashKey {
-        // `new` proved the active id is present.
-        &self.keys[&self.active_id]
+        &self.active
     }
 
     pub fn find(&self, id: &str) -> Option<&HashKey> {

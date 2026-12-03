@@ -19,7 +19,8 @@ fn create() -> Application {
 async fn provider_binds_services_and_config(app: Application) {
     let services = app.resolve::<SpJwtServices>().await;
     assert_eq!(services.config.guard, "api");
-    assert!(services.authenticator.is_none());
+    // the provider binds its own TokenService as the authenticator
+    assert!(services.authenticator.is_some());
     assert!(services.resolver.is_none());
     assert!(services.validators.is_empty());
     assert!(app.config().get::<SpJwtConfig>().is_some());

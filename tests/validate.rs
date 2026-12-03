@@ -219,3 +219,36 @@ fn insecure_refresh_cookie_warns_in_production_and_none_without_secure_is_an_err
     let r = report(&ok, &prod);
     assert!(!r.warnings.iter().any(|w| w.key == key));
 }
+
+#[test]
+fn validate_checks_every_hash_key_and_a_compromised_active_key() {
+    let env = AppEnv::new("testing", false);
+    // a short legacy key and an unknown state are errors; the active key stays valid
+    let mut c = valid_cfg();
+    c.hash_keys.items.insert(
+        "old".into(),
+        SpHashKeyItemConfig {
+            state: "legacy".into(),
+            key: Some(Secret::new("SHORTLEGACY")),
+        },
+    );
+    let r = report(&c, &env);
+    assert!(error_keys(&r).contains(&"hash_keys.items.<id>.key"));
+    assert!(!format!("{r:?}").contains("SHORTLEGACY"));
+    // a well-formed legacy key passes
+    c.hash_keys.items.insert(
+        "old".into(),
+        SpHashKeyItemConfig {
+            state: "legacy".into(),
+            key: Some(Secret::new(LONG_KEY)),
+        },
+    );
+    assert!(report(&c, &env).errors.is_empty());
+    // unknown state
+    c.hash_keys.items.get_mut("old").unwrap().state = "retired-ish".into();
+    assert!(error_keys(&report(&c, &env)).contains(&"hash_keys.items.<id>.state"));
+    // compromised active key
+    let mut c = valid_cfg();
+    c.hash_keys.items.get_mut("default").unwrap().state = "compromised".into();
+    assert!(error_keys(&report(&c, &env)).contains(&"hash_keys.active_id"));
+}

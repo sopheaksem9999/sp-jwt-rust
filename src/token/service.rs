@@ -11,6 +11,7 @@ use uuid::Uuid;
 use super::claims::{NewAccessClaims, TokenSubject};
 use super::codec::JwtCodec;
 use super::pair::TokenPair;
+use super::refresh_token::RefreshTokenString;
 use super::throttle::LastUsedThrottle;
 use crate::clock::Clock;
 use crate::config::{ReuseDetection, SpJwtConfig};
@@ -22,7 +23,7 @@ use crate::events::{EventSink, SpJwtEvent};
 use crate::guards::AccessTokenAuthenticator;
 use crate::secret::Secret;
 use crate::security::{SecretHasher, to_hex};
-use crate::store::{AccessTokenRecord, IssuedRows, RefreshTokenRecord, TokenStore};
+use crate::store::{AccessTokenRecord, IssuedRows, RefreshTokenRecord, RotateOutcome, TokenStore};
 
 /// Seam for the "new device" decision (implemented by the sessions module). With none wired
 /// nothing is evaluated and no `NewDeviceLogin` is emitted.
@@ -143,6 +144,12 @@ impl TokenService {
     pub fn with_resolver(mut self, resolver: Arc<dyn SubjectResolver>) -> Self {
         self.resolver = Some(resolver);
         self
+    }
+
+    /// How many dummy HMACs the unknown-id paths performed (tests).
+    #[cfg(any(test, feature = "testing"))]
+    pub fn dummy_verify_count(&self) -> u64 {
+        self.hasher.dummy_verify_count()
     }
 
     /// Wires the new-device seam (see [`DeviceHistory`]).
@@ -343,5 +350,166 @@ impl AccessTokenAuthenticator for TokenService {
                 claims: row.claims,
             })
         })
+    }
+}
+
+impl TokenService {
+    /// Exchanges a refresh token for a new pair; the old token is consumed.
+    ///
+    /// Order: parse (malformed input never reaches the store), look up (unknown id costs one
+    /// dummy HMAC), **verify the secret in constant time before anything else**, expiry,
+    /// consumed-token reuse detection, subject resolution, then the store's atomic `rotate`
+    /// (exactly one concurrent caller wins). Unknown id, bad format, bad secret, expiry and a
+    /// deleted subject are all `Unauthenticated`. A replay of a consumed token with the right
+    /// secret (a stolen token) emits `RefreshTokenReuseDetected` and applies the configured
+    /// policy; a wrong secret revokes nothing, so knowing only a token id cannot burn a session.
+    ///
+    /// `override_ctx` replaces the stored scopes and claims; its subject, audience and device
+    /// win when set. The session is always the token's own, and reserved claims are refused
+    /// before anything is consumed.
+    pub async fn rotate_refresh_token(
+        &self,
+        refresh_token: &str,
+        override_ctx: Option<TokenContext>,
+    ) -> SpJwtResult<TokenPair> {
+        let (id, secret) = RefreshTokenString::parse(refresh_token)?;
+        let Some(row) = self.store.find_refresh(id).await? else {
+            self.hasher.dummy_verify();
+            return Err(SpJwtError::Unauthenticated);
+        };
+        if !self
+            .hasher
+            .verify(secret, &row.secret_hash, row.hash_key_id.as_deref())
+        {
+            return Err(SpJwtError::Unauthenticated);
+        }
+        let now = self.clock.now_unix();
+        if now > row.expires_at {
+            return Err(SpJwtError::Unauthenticated);
+        }
+        if row.revoked_at.is_some() {
+            return Err(self.reuse_detected(&row).await);
+        }
+
+        let resolver = self
+            .resolver
+            .as_ref()
+            .ok_or_else(|| SpJwtError::Config("subject resolver is not configured".into()))?;
+        match resolver.find(&row.user_type, &row.user_id).await? {
+            Some(subject) if subject.jwt_subject_id() == row.user_id => {}
+            _ => return Err(SpJwtError::Unauthenticated),
+        }
+
+        let previous = self.store.find_access(row.access_token_id).await?;
+        let (scopes, claims, ctx_subject, audience, device_id, device_name, metadata) =
+            match override_ctx {
+                Some(o) => (
+                    o.scopes.clone(),
+                    o.claims.clone(),
+                    match (&o.subject_type, &o.subject_id) {
+                        (Some(t), Some(i)) => Some(TokenSubject {
+                            subject_type: t.clone(),
+                            id: i.clone(),
+                        }),
+                        _ => None,
+                    },
+                    o.audience.clone(),
+                    o.device_id.clone(),
+                    o.device_name.clone(),
+                    Some(o),
+                ),
+                None => (
+                    row.scopes.clone(),
+                    row.claims.clone(),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                ),
+            };
+        let kept_subject = previous
+            .as_ref()
+            .and_then(|a| match (&a.subject_type, &a.subject_id) {
+                (Some(t), Some(i)) => Some(TokenSubject {
+                    subject_type: t.clone(),
+                    id: i.clone(),
+                }),
+                _ => None,
+            });
+        let (next, pair) = self.build_pair(PairInput {
+            user_type: row.user_type.clone(),
+            user_id: row.user_id.clone(),
+            scopes,
+            claims,
+            subject: ctx_subject.or(kept_subject),
+            audience: audience.or_else(|| previous.as_ref().and_then(|a| a.audience.clone())),
+            device_id: device_id.or_else(|| previous.as_ref().and_then(|a| a.device_id.clone())),
+            device_name: device_name
+                .or_else(|| previous.as_ref().and_then(|a| a.device_name.clone())),
+            session_id: row.session_id,
+            ip_address: metadata
+                .as_ref()
+                .and_then(|c| metadata_text(c, "ip_address", 45)),
+            user_agent: metadata
+                .as_ref()
+                .and_then(|c| metadata_text(c, "user_agent", 1000)),
+        })?;
+
+        match self.store.rotate(row.id, now, next).await? {
+            RotateOutcome::Rotated { .. } => {
+                self.events.dispatch(SpJwtEvent::TokenIssued {
+                    subject_type: row.user_type.clone(),
+                    subject_id: row.user_id.clone(),
+                    access_token_id: pair.access_id,
+                    refresh_token_id: pair.refresh_id,
+                    session_id: pair.session_id,
+                });
+                self.events.dispatch(SpJwtEvent::TokenRefreshed {
+                    subject_type: row.user_type,
+                    subject_id: row.user_id,
+                    previous_refresh_token_id: row.id,
+                    refresh_token_id: pair.refresh_id,
+                    access_token_id: pair.access_id,
+                    session_id: pair.session_id,
+                });
+                Ok(pair)
+            }
+            RotateOutcome::Reused { row } => Err(self.reuse_detected(&row).await),
+            RotateOutcome::Missing => Err(SpJwtError::Unauthenticated),
+        }
+    }
+
+    /// A consumed refresh token was presented with its right secret: emit the event, apply the
+    /// configured policy and answer `Unauthenticated` (or the store error if the revocation
+    /// itself failed, so the failure is not silent).
+    async fn reuse_detected(&self, row: &RefreshTokenRecord) -> SpJwtError {
+        self.events.dispatch(SpJwtEvent::RefreshTokenReuseDetected {
+            refresh_token_id: row.id,
+            session_id: row.session_id,
+            subject_type: row.user_type.clone(),
+            subject_id: row.user_id.clone(),
+        });
+        let now = self.clock.now_unix();
+        let outcome = match self.settings.reuse {
+            ReuseDetection::RevokeSession => {
+                let done = self.store.revoke_session(row.session_id, now).await;
+                if done.is_ok() {
+                    self.events.dispatch(SpJwtEvent::SessionRevoked {
+                        session_id: row.session_id,
+                    });
+                }
+                done
+            }
+            ReuseDetection::RevokeUser => {
+                self.store
+                    .revoke_subject(&row.user_type, &row.user_id, None, now)
+                    .await
+            }
+        };
+        match outcome {
+            Ok(_) => SpJwtError::Unauthenticated,
+            Err(error) => error,
+        }
     }
 }
