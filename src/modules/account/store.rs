@@ -10,8 +10,10 @@ pub trait AccountTokenStore: Send + Sync {
     /// of the subject stay valid (a resend must not kill the link already in the inbox).
     fn insert_email<'a>(&'a self, r: EmailVerificationRecord) -> BoxFuture<'a, SpJwtResult<()>>;
 
-    fn find_email<'a>(&'a self, id: Uuid)
-    -> BoxFuture<'a, SpJwtResult<Option<EmailVerificationRecord>>>;
+    fn find_email<'a>(
+        &'a self,
+        id: Uuid,
+    ) -> BoxFuture<'a, SpJwtResult<Option<EmailVerificationRecord>>>;
 
     /// Single use: `verified_at = now` iff the row is unverified and `expires_at > now`; `true`
     /// iff one row changed, so exactly one concurrent caller consumes a token.
@@ -35,15 +37,16 @@ pub trait AccountTokenStore: Send + Sync {
     /// error.
     fn insert_reset<'a>(&'a self, r: PasswordResetRecord) -> BoxFuture<'a, SpJwtResult<()>>;
 
-    fn find_reset<'a>(&'a self, id: Uuid)
-    -> BoxFuture<'a, SpJwtResult<Option<PasswordResetRecord>>>;
+    fn find_reset<'a>(
+        &'a self,
+        id: Uuid,
+    ) -> BoxFuture<'a, SpJwtResult<Option<PasswordResetRecord>>>;
 
     /// Reserve-then-compare: `attempts + 1` iff the row is unused, unexpired and
     /// `attempts < max_attempts`; `true` iff one row changed. Called before the secret is
     /// compared, so no number of concurrent guesses can evaluate more than `max_attempts`
     /// comparisons. The lock is the counter itself: there is no second write that could be lost.
-    fn reserve_reset_attempt<'a>(&'a self, id: Uuid, now: i64)
-    -> BoxFuture<'a, SpJwtResult<bool>>;
+    fn reserve_reset_attempt<'a>(&'a self, id: Uuid, now: i64) -> BoxFuture<'a, SpJwtResult<bool>>;
 
     /// Gives one reserved attempt back (a correct secret on a non-consuming check); never below
     /// zero.

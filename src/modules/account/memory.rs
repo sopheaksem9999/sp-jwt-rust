@@ -173,11 +173,7 @@ impl AccountTokenStore for MemoryAccountTokenStore {
         Box::pin(async move { Ok(self.lock()?.reset.get(&id).cloned()) })
     }
 
-    fn reserve_reset_attempt<'a>(
-        &'a self,
-        id: Uuid,
-        now: i64,
-    ) -> BoxFuture<'a, SpJwtResult<bool>> {
+    fn reserve_reset_attempt<'a>(&'a self, id: Uuid, now: i64) -> BoxFuture<'a, SpJwtResult<bool>> {
         Box::pin(async move {
             let mut t = self.lock()?;
             match t.reset.get_mut(&id) {

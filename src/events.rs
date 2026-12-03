@@ -137,6 +137,49 @@ pub enum SpJwtEvent {
     FirstFactorOtpLocked {
         otp_id: Uuid,
     },
+    EmailVerificationTokenCreated {
+        token_id: Uuid,
+        subject_type: String,
+        subject_id: String,
+    },
+    /// Emitted only when a sender ran and succeeded.
+    EmailVerificationSent {
+        token_id: Uuid,
+    },
+    EmailVerified {
+        token_id: Uuid,
+        subject_type: String,
+        subject_id: String,
+    },
+    PasswordResetTokenCreated {
+        token_id: Uuid,
+        subject_type: String,
+        subject_id: String,
+    },
+    /// Emitted only when a sender ran and succeeded.
+    PasswordResetSent {
+        token_id: Uuid,
+    },
+    PasswordResetTokenConsumed {
+        token_id: Uuid,
+        subject_type: String,
+        subject_id: String,
+    },
+    ApiKeyCreated {
+        api_key_id: Uuid,
+        owner_type: String,
+        owner_id: String,
+    },
+    ApiKeyUsed {
+        api_key_id: Uuid,
+    },
+    ApiKeyRotated {
+        old_api_key_id: Uuid,
+        api_key_id: Uuid,
+    },
+    ApiKeyRevoked {
+        api_key_id: Uuid,
+    },
 }
 
 /// Where events go. Dispatch is synchronous and must not fail: a sink that cannot deliver
@@ -184,6 +227,16 @@ impl SpJwtEvent {
             Self::FirstFactorOtpFailed { .. } => "FirstFactorOtpFailed",
             Self::FirstFactorOtpExpired { .. } => "FirstFactorOtpExpired",
             Self::FirstFactorOtpLocked { .. } => "FirstFactorOtpLocked",
+            Self::EmailVerificationTokenCreated { .. } => "EmailVerificationTokenCreated",
+            Self::EmailVerificationSent { .. } => "EmailVerificationSent",
+            Self::EmailVerified { .. } => "EmailVerified",
+            Self::PasswordResetTokenCreated { .. } => "PasswordResetTokenCreated",
+            Self::PasswordResetSent { .. } => "PasswordResetSent",
+            Self::PasswordResetTokenConsumed { .. } => "PasswordResetTokenConsumed",
+            Self::ApiKeyCreated { .. } => "ApiKeyCreated",
+            Self::ApiKeyUsed { .. } => "ApiKeyUsed",
+            Self::ApiKeyRotated { .. } => "ApiKeyRotated",
+            Self::ApiKeyRevoked { .. } => "ApiKeyRevoked",
         }
     }
 }

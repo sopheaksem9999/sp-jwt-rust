@@ -208,3 +208,7 @@ required-features = ["sessions"]
 [[test]]
 name = "account_store"
 required-features = ["account"]
+
+[[test]]
+name = "email_verification"
+required-features = ["account"]
