@@ -3,6 +3,7 @@ pub const CRATE_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub mod clock;
 pub mod config;
+pub mod contracts;
 pub mod error;
 pub mod secret;
 
@@ -15,6 +16,10 @@ pub use config::{
     SpMfaConfig, SpMfaOtpConfig, SpMfaTotpConfig, SpOauthDeviceConfig, SpOauthServerConfig,
     SpOauthTokenExchangeConfig, SpPasswordResetConfig, SpRefreshCookieConfig,
     SpSessionRoutesConfig, SpTokenEndpointsConfig, StoreKind,
+};
+pub use contracts::{
+    JwtPrincipal, JwtSubject, RESERVED_CLAIMS, SubjectResolver, TokenContext,
+    TokenContextValidator, validate_scopes,
 };
 pub use error::{BoxFuture, SpJwtError, SpJwtResult};
 pub use secret::Secret;
