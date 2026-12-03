@@ -106,10 +106,15 @@ impl Keys {
             console.error("Unable to generate the key pair.");
             return Ok(1);
         };
-        if std::fs::create_dir_all(dir).is_err()
-            || write_new(&private_path, pair.private_pem.expose(), 0o600).is_err()
-            || write_new(&public_path, &pair.public_pem, 0o644).is_err()
-        {
+        let written = std::fs::create_dir_all(dir).is_ok()
+            && write_new(&private_path, pair.private_pem.expose(), 0o600).is_ok();
+        if !written {
+            console.error("Unable to write the key files.");
+            return Ok(1);
+        }
+        // `write_new` only succeeds for a file this run created, so removing it is safe.
+        if write_new(&public_path, &pair.public_pem, 0o644).is_err() {
+            let _ = std::fs::remove_file(&private_path);
             console.error("Unable to write the key files.");
             return Ok(1);
         }

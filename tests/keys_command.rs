@@ -341,3 +341,27 @@ async fn provider_binds_repository_and_codec(app: Application) {
     assert_eq!(kid, "test-key");
     assert_eq!(codec.verify(&jwt).unwrap().sub, "7");
 }
+
+#[cfg(unix)]
+#[laravel::test(app = app)]
+async fn public_key_write_failure_removes_the_private_file_it_created(app: Application) {
+    let dir = tmp("cleanup");
+    std::fs::create_dir_all(&dir).unwrap();
+    // a dangling symlink passes the `exists()` pre-check but O_EXCL creation fails
+    let public = dir.join("jwt-public-c-1.key");
+    std::os::unix::fs::symlink(dir.join("nowhere"), &public).unwrap();
+    app.command(&format!("sp-jwt:keys --algorithm=ES256 --kid=c-1 --path={}", dir.display()))
+        .await
+        .assert_failed();
+    assert!(!dir.join("jwt-private-c-1.key").exists(), "private key left behind");
+    assert!(public.symlink_metadata().is_ok(), "pre-existing entry must be untouched");
+
+    // a pre-existing private file is never removed
+    std::fs::remove_file(&public).unwrap();
+    std::fs::write(dir.join("jwt-private-c-2.key"), "mine").unwrap();
+    app.command(&format!("sp-jwt:keys --algorithm=ES256 --kid=c-2 --path={}", dir.display()))
+        .await
+        .assert_failed();
+    assert_eq!(std::fs::read_to_string(dir.join("jwt-private-c-2.key")).unwrap(), "mine");
+    std::fs::remove_dir_all(&dir).ok();
+}
