@@ -6,3 +6,5 @@ pub mod first_factor;
 pub mod mfa;
 #[cfg(any(feature = "mfa", feature = "first-factor-otp"))]
 pub mod otp;
+#[cfg(feature = "sessions")]
+pub mod sessions;

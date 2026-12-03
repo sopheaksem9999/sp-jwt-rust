@@ -171,3 +171,7 @@ required-features = ["first-factor-otp"]
 [[test]]
 name = "session_store_memory"
 required-features = ["sessions"]
+
+[[test]]
+name = "session_service"
+required-features = ["sessions"]

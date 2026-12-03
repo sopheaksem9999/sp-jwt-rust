@@ -523,3 +523,174 @@ pub async fn ip_ua_requires_both_and_none_matches_none_only(
             .unwrap()
     );
 }
+
+// ---- a spy over the in-memory store --------------------------------------------------------
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+use sp_jwt_rust::store::session::SessionRow;
+use sp_jwt_rust::testing::{StaticSubjectResolver, TestSubject, test_config, token_service_with};
+use sp_jwt_rust::{
+    BoxFuture, FixedClock, JwtPrincipal, RecordingEventSink, SpAlgorithm, SpJwtResult,
+    TokenContext, TokenPair, TokenService,
+};
+
+/// The session side of one `MemoryTokenStore`, counting calls per method.
+pub struct SessionSpy {
+    pub inner: Arc<MemoryTokenStore>,
+    calls: Mutex<HashMap<&'static str, usize>>,
+}
+
+impl SessionSpy {
+    pub fn new(inner: Arc<MemoryTokenStore>) -> Self {
+        Self {
+            inner,
+            calls: Mutex::new(HashMap::new()),
+        }
+    }
+    pub fn count(&self, name: &str) -> usize {
+        self.calls.lock().unwrap().get(name).copied().unwrap_or(0)
+    }
+    pub fn total(&self) -> usize {
+        self.calls.lock().unwrap().values().sum()
+    }
+    fn hit(&self, name: &'static str) {
+        *self.calls.lock().unwrap().entry(name).or_default() += 1;
+    }
+}
+
+impl SessionStore for SessionSpy {
+    fn active_sessions<'a>(
+        &'a self,
+        t: &'a str,
+        i: &'a str,
+        now: i64,
+        limit: usize,
+    ) -> BoxFuture<'a, SpJwtResult<Vec<SessionRow>>> {
+        self.hit("active_sessions");
+        self.inner.active_sessions(t, i, now, limit)
+    }
+    fn revoke_owned_session<'a>(
+        &'a self,
+        t: &'a str,
+        i: &'a str,
+        session_id: Uuid,
+        now: i64,
+    ) -> BoxFuture<'a, SpJwtResult<u64>> {
+        self.hit("revoke_owned_session");
+        self.inner.revoke_owned_session(t, i, session_id, now)
+    }
+    fn revoke_device_sessions<'a>(
+        &'a self,
+        t: &'a str,
+        i: &'a str,
+        device_id: &'a str,
+        except: Option<Uuid>,
+        now: i64,
+    ) -> BoxFuture<'a, SpJwtResult<Vec<Uuid>>> {
+        self.hit("revoke_device_sessions");
+        self.inner
+            .revoke_device_sessions(t, i, device_id, except, now)
+    }
+    fn device_known<'a>(
+        &'a self,
+        t: &'a str,
+        i: &'a str,
+        device_id: &'a str,
+    ) -> BoxFuture<'a, SpJwtResult<bool>> {
+        self.hit("device_known");
+        self.inner.device_known(t, i, device_id)
+    }
+    fn has_login_history<'a>(&'a self, t: &'a str, i: &'a str) -> BoxFuture<'a, SpJwtResult<bool>> {
+        self.hit("has_login_history");
+        self.inner.has_login_history(t, i)
+    }
+    fn ip_ua_known<'a>(
+        &'a self,
+        t: &'a str,
+        i: &'a str,
+        ip: Option<&'a str>,
+        ua: Option<&'a str>,
+    ) -> BoxFuture<'a, SpJwtResult<bool>> {
+        self.hit("ip_ua_known");
+        self.inner.ip_ua_known(t, i, ip, ua)
+    }
+}
+
+/// A token service and a session service over one in-memory store.
+pub struct Rig {
+    pub store: Arc<MemoryTokenStore>,
+    pub spy: Arc<SessionSpy>,
+    pub tokens: Arc<TokenService>,
+    pub svc: sp_jwt_rust::modules::sessions::SessionService,
+    pub events: Arc<RecordingEventSink>,
+    pub clock: Arc<FixedClock>,
+}
+
+pub fn rig() -> Rig {
+    let store = Arc::new(MemoryTokenStore::default());
+    let spy = Arc::new(SessionSpy::new(store.clone()));
+    let clock = Arc::new(FixedClock::new(NOW));
+    let events = Arc::new(RecordingEventSink::new());
+    let resolver = Arc::new(StaticSubjectResolver::new());
+    for id in ["1", "2"] {
+        resolver.add(TestSubject::new(id));
+    }
+    let cfg = test_config(SpAlgorithm::Rs256);
+    let tokens = Arc::new(
+        token_service_with(&cfg, clock.clone(), store.clone(), events.clone())
+            .with_resolver(resolver),
+    );
+    let svc = sp_jwt_rust::modules::sessions::SessionService::new(
+        spy.clone(),
+        tokens.clone(),
+        clock.clone(),
+        events.clone(),
+    );
+    Rig {
+        store,
+        spy,
+        tokens,
+        svc,
+        events,
+        clock,
+    }
+}
+
+impl Rig {
+    /// Signs `user` in (a new session) with an optional device id.
+    pub async fn login(&self, user: &str, device: Option<&str>) -> TokenPair {
+        let mut ctx = TokenContext::new().unwrap();
+        if let Some(d) = device {
+            ctx = ctx.with_device(d, Some("A device"));
+        }
+        self.tokens
+            .issue_token_pair(&TestSubject::new(user), ctx)
+            .await
+            .unwrap()
+    }
+
+    /// The principal behind a pair's access token.
+    pub async fn principal(&self, pair: &TokenPair) -> JwtPrincipal {
+        use sp_jwt_rust::AccessTokenAuthenticator;
+        self.tokens
+            .authenticate(pair.access_token.expose())
+            .await
+            .unwrap()
+    }
+
+    pub async fn access_works(&self, pair: &TokenPair) -> bool {
+        self.tokens
+            .validate_access_token(pair.access_token.expose())
+            .await
+            .is_ok()
+    }
+
+    pub async fn refresh_works(&self, pair: &TokenPair) -> bool {
+        self.tokens
+            .rotate_refresh_token(pair.refresh_token.expose(), None)
+            .await
+            .is_ok()
+    }
+}
