@@ -17,5 +17,5 @@ pub use envelope::{
 pub use ip::client_ip;
 #[cfg(feature = "jwks")]
 pub use jwks::register_jwks_route;
-pub use router::register_token_routes;
 pub(crate) use router::valid_route_prefix;
+pub use router::{register_host_token_routes, register_token_routes};

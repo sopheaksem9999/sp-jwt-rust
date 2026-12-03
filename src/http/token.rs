@@ -92,6 +92,14 @@ impl TokenEndpoints {
         response
     }
 
+    /// The `500` of a host route whose package services are not available.
+    pub(crate) fn fixed_server_error() -> Response {
+        Self::json(
+            500,
+            &failure_body(&ResponseEnvelopeMode::Raw, 500, "Server Error."),
+        )
+    }
+
     fn failure(&self, status: u16, message: &str) -> Response {
         Self::json(status, &failure_body(self.mode(), status, message))
     }

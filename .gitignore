@@ -8,3 +8,7 @@ Cargo.lock
 !tests/fixtures/keys/*.pem
 .superpowers/
 .claude/settings.local.json
+
+# Dart smoke (pub resolution output)
+/contract/dart_smoke/.dart_tool/
+/contract/dart_smoke/pubspec.lock

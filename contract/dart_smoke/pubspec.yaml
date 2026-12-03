@@ -1,0 +1,11 @@
+name: sp_jwt_rust_dart_smoke
+description: Live smoke of the sp_jwt_auth Dart client against the sp-jwt-rust contract harness.
+publish_to: none
+
+environment:
+  sdk: '>=3.8.0 <4.0.0'
+
+dependencies:
+  dio: ">=5.8.0 <6.0.0"
+  sp_jwt_auth:
+    path: ../../../sp-nodejs/sp-jwt-auth-dart
