@@ -22,6 +22,7 @@ use super::cookie::{RefreshCookie, cookie_lines, single_header};
 use super::envelope::{failure_body, token_payload, wrap_success};
 use crate::config::ResponseEnvelopeMode;
 use crate::error::SpJwtError;
+use crate::guards::jwt_request_guard;
 use crate::provider::SpJwtServices;
 use crate::token::TokenService;
 
@@ -189,6 +190,79 @@ impl TokenEndpoints {
             }
             Err(error) => self.error_response(&error),
         }
+    }
+
+    /// `POST /{prefix}/token/revoke`. Authenticated by the access token (bearer) or, failing
+    /// that, by the refresh token from the body or cookie, so logout still works after the
+    /// access token expired. The refresh cookies are expired whenever the transport uses
+    /// cookies and the request carried one, even if the token was already revoked.
+    pub(crate) async fn revoke(&self, request: Request) -> Response {
+        let body = request
+            .extension::<BodyToken>()
+            .cloned()
+            .unwrap_or(BodyToken::Missing);
+        let revoked = match jwt_request_guard(request.headers(), &self.services).await {
+            // A valid bearer token: revoke its own session.
+            Ok(principal) => match self.tokens.revoke_session(principal.session_id).await {
+                Ok(()) => true,
+                Err(error) => return self.error_response(&error),
+            },
+            // An invalid, expired or revoked bearer is "no principal" (PHP: no user).
+            Err(
+                SpJwtError::Unauthenticated
+                | SpJwtError::Forbidden
+                | SpJwtError::CsrfMismatch
+                | SpJwtError::InvalidInput { .. }
+                | SpJwtError::RateLimited { .. },
+            ) => {
+                let lines = cookie_lines(request.headers());
+                let (candidate, used_cookie) = match body {
+                    BodyToken::Present(token) if self.cookie.uses_body() => (Some(token), false),
+                    _ if self.cookie.uses_cookie() => {
+                        let token = self.cookie.from_headers(&lines);
+                        let used = token.is_some();
+                        (token, used)
+                    }
+                    _ => (None, false),
+                };
+                let Some(candidate) = candidate else {
+                    return self.failure(401, "Unauthenticated.");
+                };
+                if used_cookie && !self.csrf_ok(&request) {
+                    return self.failure(403, "CSRF token mismatch.");
+                }
+                match self
+                    .tokens
+                    .revoke_session_by_refresh_token(&candidate)
+                    .await
+                {
+                    Ok(revoked) => revoked,
+                    Err(error) => return self.error_response(&error),
+                }
+            }
+            Err(_) => return self.server_error(),
+        };
+
+        let mut response = if revoked {
+            // PHP: `new stdClass()` in raw mode, an empty array inside an envelope.
+            let payload = if *self.mode() == ResponseEnvelopeMode::Raw {
+                json!({})
+            } else {
+                json!([])
+            };
+            match wrap_success(self.mode(), &self.services.envelopes, payload) {
+                Ok(body) => Self::json(200, &body),
+                Err(_) => return self.server_error(),
+            }
+        } else {
+            self.failure(401, "Unauthenticated.")
+        };
+        // Clear even when the token was already revoked, so the browser drops it.
+        let lines = cookie_lines(request.headers());
+        if self.cookie.uses_cookie() && self.cookie.carries_refresh_cookie(&lines) {
+            self.cookie.forget(response.headers_mut());
+        }
+        response
     }
 }
 

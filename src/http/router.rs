@@ -51,5 +51,14 @@ pub fn register_token_routes(
             async move { endpoints.refresh(request).await }
         })
         .middleware(LimitBody::bytes(MAX_BODY_BYTES))
+        .middleware(ReadBody::new(mode.clone()));
+
+    let revoke = endpoints;
+    routes
+        .post(&format!("{base}/token/revoke"), move |request: Request| {
+            let endpoints = revoke.clone();
+            async move { endpoints.revoke(request).await }
+        })
+        .middleware(LimitBody::bytes(MAX_BODY_BYTES))
         .middleware(ReadBody::new(mode));
 }
