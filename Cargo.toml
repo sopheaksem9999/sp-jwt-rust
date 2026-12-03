@@ -150,3 +150,11 @@ required-features = ["first-factor-otp"]
 [[test]]
 name = "ffotp_http"
 required-features = ["first-factor-otp"]
+
+[[test]]
+name = "ffotp_sql"
+required-features = ["first-factor-otp"]
+
+[[test]]
+name = "ffotp_validate"
+required-features = ["first-factor-otp"]

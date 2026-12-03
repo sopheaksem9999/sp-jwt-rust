@@ -7,6 +7,7 @@ mod memory;
 mod policy;
 mod records;
 mod resolver;
+mod sql;
 mod store;
 mod testmode;
 
@@ -19,5 +20,6 @@ pub use resolver::{
     DefaultUserSerializer, FirstFactorUserResolver, FirstFactorUserSerializer,
     FirstFactorVerification,
 };
+pub use sql::{FirstFactorSql, SqlFirstFactorOtpStore};
 pub use store::FirstFactorOtpStore;
 pub use testmode::TestModePolicy;

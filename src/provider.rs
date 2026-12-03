@@ -19,7 +19,7 @@ use crate::http::{EnvelopeRegistry, ResponseEnvelope};
 use crate::modules::first_factor::{
     DefaultFirstFactorUserResolver, FirstFactorOtpBroker, FirstFactorOtpRatePolicy,
     FirstFactorOtpStore, FirstFactorParts, FirstFactorUserResolver, FirstFactorUserSerializer,
-    MemoryFirstFactorOtpStore, TestModePolicy,
+    MemoryFirstFactorOtpStore, SqlFirstFactorOtpStore, TestModePolicy,
 };
 #[cfg(feature = "mfa")]
 use crate::modules::mfa::{
@@ -220,8 +220,7 @@ impl SpJwtRustServiceProvider {
     }
 
     /// Where first-factor OTP codes are stored. Defaults to `MemoryFirstFactorOtpStore` when
-    /// `SP_JWT_STORE=memory`; with `database` a host-supplied store is required until the SQL
-    /// store is wired.
+    /// `SP_JWT_STORE=memory`, `SqlFirstFactorOtpStore` with `database`.
     #[cfg(feature = "first-factor-otp")]
     #[must_use]
     pub fn with_first_factor_otp_store(mut self, store: Arc<dyn FirstFactorOtpStore>) -> Self {
@@ -366,7 +365,7 @@ impl SpJwtRustServiceProvider {
             match (&self.registry.first_factor_store, config.store) {
                 (Some(store), _) => store.clone(),
                 (None, StoreKind::Memory) => Arc::new(MemoryFirstFactorOtpStore::default()),
-                (None, StoreKind::Database) => return None,
+                (None, StoreKind::Database) => Arc::new(SqlFirstFactorOtpStore::new(None)),
             };
         let resolver: Arc<dyn FirstFactorUserResolver> = match &self.registry.first_factor_resolver
         {
