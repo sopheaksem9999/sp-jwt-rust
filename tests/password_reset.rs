@@ -416,3 +416,20 @@ async fn events_carry_ids_only() {
     }
     assert!(text.contains(&d.token_id.to_string()));
 }
+
+/// Review mutant M20: a correct secret whose subject no longer resolves answers Unauthenticated
+/// and gives the reserved attempt back (it was not a guess).
+#[tokio::test]
+async fn correct_secret_for_a_vanished_subject_is_refused_and_releases_the_attempt() {
+    let rig = Rig::new();
+    let broker = broker(&rig, None);
+    let (id, token) = issue(&broker, &rig, "u1").await;
+    rig.resolver.remove("user", "u1");
+    assert_eq!(
+        broker.consume_reset_token(&token).await.err(),
+        Some(SpJwtError::Unauthenticated)
+    );
+    let row = rig.store.find_reset(id).await.unwrap().unwrap();
+    assert_eq!(row.attempts, 0);
+    assert!(row.used_at.is_none());
+}

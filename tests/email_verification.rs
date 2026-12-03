@@ -426,3 +426,24 @@ async fn events_carry_ids_only() {
     }
     assert!(text.contains(&d.token_id.to_string()));
 }
+
+/// Review mutant M7: a wrong secret against a LIVE (unused, unexpired) token is refused and the
+/// row stays unverified, so skipping the secret compare in `verify_email_token` fails here.
+#[tokio::test]
+async fn wrong_secret_against_a_live_token_is_refused_and_leaves_it_unverified() {
+    let rig = Rig::new();
+    let broker = broker(&rig, None);
+    let d = broker
+        .create_verification_token(&rig.subject("u1"), EMAIL, json!({}))
+        .await
+        .unwrap();
+    let wrong = format!("{}.{}", d.token_id, "0".repeat(64));
+    assert_eq!(
+        broker.verify_email_token(&wrong).await.err(),
+        Some(SpJwtError::Unauthenticated)
+    );
+    let row = rig.store.find_email(d.token_id).await.unwrap().unwrap();
+    assert!(row.verified_at.is_none(), "a wrong secret must not verify");
+    // the real token still works afterwards
+    assert!(broker.verify_email_token(d.token.expose()).await.is_ok());
+}
