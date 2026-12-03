@@ -1,4 +1,5 @@
 // projects/sp-jwt-rust/src/provider.rs
+use std::ffi::OsString;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -27,6 +28,7 @@ pub struct SpJwtRegistry {
     validators: Vec<Arc<dyn TokenContextValidator>>,
     clock: Option<Arc<dyn Clock>>,
     authenticator: Option<Arc<dyn AccessTokenAuthenticator>>,
+    invocation: Option<Vec<OsString>>,
 }
 
 impl std::fmt::Debug for SpJwtRegistry {
@@ -107,6 +109,30 @@ impl SpJwtRustServiceProvider {
         self.registry.authenticator = Some(authenticator);
         self
     }
+
+    /// The command line this process was started with (program name first). Defaults to
+    /// `std::env::args_os()`. `sp-jwt:keys` and `sp-jwt:validate` skip the fail-closed boot
+    /// check so they run on a fresh install; every other invocation still refuses to boot
+    /// with an invalid configuration. A host with its own CLI entry point, or a test, can
+    /// override the detected command line.
+    #[must_use]
+    pub fn with_invocation(mut self, args: Vec<OsString>) -> Self {
+        self.registry.invocation = Some(args);
+        self
+    }
+}
+
+/// Commands that must work before anything is configured: they create the first key pair or
+/// report what is missing, so `boot()` does not refuse to start for them.
+const BOOTSTRAP_COMMANDS: [&str; 2] = ["sp-jwt:keys", "sp-jwt:validate"];
+
+/// Whether `args` (program name first) invoke one of [`BOOTSTRAP_COMMANDS`]: the first
+/// argument after the program that is not an option.
+fn is_bootstrap_invocation(args: &[OsString]) -> bool {
+    args.iter()
+        .skip(1)
+        .find(|a| !a.to_string_lossy().starts_with('-'))
+        .is_some_and(|a| BOOTSTRAP_COMMANDS.iter().any(|c| a == c))
 }
 
 /// Shared by every provider instance of one application (it lives in the config), so only the
@@ -258,6 +284,14 @@ impl ServiceProvider for SpJwtRustServiceProvider {
     }
 
     async fn boot(&self, app: &Container) -> laravel::Result<()> {
+        let args: Vec<OsString> = self
+            .registry
+            .invocation
+            .clone()
+            .unwrap_or_else(|| std::env::args_os().collect());
+        if is_bootstrap_invocation(&args) {
+            return Ok(());
+        }
         let services = app.resolve::<SpJwtServices>().await?;
         let env = app.resolve::<AppEnv>().await?;
         let bound = app.resolve::<BoundServices>().await?;

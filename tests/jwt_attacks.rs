@@ -515,5 +515,8 @@ fn negative_clock_skew_behaves_as_zero_and_large_skew_is_capped() {
     cfg.clock_skew_seconds = 100_000;
     let big = fx_with(cfg);
     assert!(big.codec.verify(&with_exp(&big, NOW - 299)).is_ok());
-    assert_eq!(fail(&big, &with_exp(&big, NOW - 301)), VerifyFailure::Expired);
+    assert_eq!(
+        fail(&big, &with_exp(&big, NOW - 301)),
+        VerifyFailure::Expired
+    );
 }
