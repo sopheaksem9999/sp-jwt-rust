@@ -7,7 +7,7 @@ use uuid::Uuid;
 
 use super::key::{ParsedKey, is_slug, key_preview, random_public_id, random_secret};
 use super::policy::{ip_allowed, resolve_expiry, validate_allowed_ips};
-use super::{ApiKeyInsertOutcome, ApiKeyPrincipal, ApiKeyRecord, ApiKeyStore};
+use super::{ApiKeyInsertOutcome, ApiKeyPrincipal, ApiKeyRecord, ApiKeyRotateOutcome, ApiKeyStore};
 use crate::clock::Clock;
 use crate::config::SpApiKeysConfig;
 use crate::contracts::validate_scopes;
@@ -297,5 +297,127 @@ impl ApiKeyService {
             claims: row.claims,
             expires_at: row.expires_at,
         })
+    }
+
+    /// Replaces a key with a new one that has the same owner, name, scopes, claims, allowed
+    /// addresses and creator, and the **same expiry** (re-checked against the configured cap).
+    /// There is no input to widen any of them. The old key is revoked and the new row inserted
+    /// in one step, so concurrent rotations of one key create exactly one successor. An unknown,
+    /// revoked or expired key is `InvalidInput { field: "api_key" }`.
+    pub async fn rotate_api_key(&self, id: Uuid) -> SpJwtResult<ApiKeyPlaintextResult> {
+        self.rotate(id, None).await
+    }
+
+    /// Like [`rotate_api_key`](Self::rotate_api_key), for a key of `owner_type`/`owner_id` only:
+    /// the owner is part of the store statement, so a tenant-facing admin route cannot rotate
+    /// another owner's key by guessing an id (a foreign key is the same `InvalidInput` as an
+    /// unknown one).
+    pub async fn rotate_api_key_owned(
+        &self,
+        owner_type: &str,
+        owner_id: &str,
+        id: Uuid,
+    ) -> SpJwtResult<ApiKeyPlaintextResult> {
+        self.rotate(id, Some((owner_type, owner_id))).await
+    }
+
+    async fn rotate(
+        &self,
+        id: Uuid,
+        owner: Option<(&str, &str)>,
+    ) -> SpJwtResult<ApiKeyPlaintextResult> {
+        let (id_len, secret_bytes) = self.key_shape()?;
+        let bad_key = || invalid("api_key");
+        let old = self.store.find(id).await?.ok_or_else(bad_key)?;
+        if let Some((owner_type, owner_id)) = owner
+            && (old.owner_type != owner_type || old.owner_id != owner_id)
+        {
+            return Err(bad_key());
+        }
+        let now = self.clock.now_unix();
+        if !old.live_at(now) {
+            return Err(bad_key());
+        }
+        let expires_at = resolve_expiry(&self.cfg, old.expires_at, now)?;
+        let ctx = ApiKeyContext {
+            owner_type: old.owner_type,
+            owner_id: old.owner_id,
+            name: old.name,
+            scopes: old.scopes,
+            claims: old.claims,
+            expires_at,
+            allowed_ips: old.allowed_ips,
+            created_by_type: old.created_by_type,
+            created_by_id: old.created_by_id,
+        };
+        let secret = random_secret(secret_bytes);
+        for _ in 0..INSERT_ATTEMPTS {
+            let (row, plaintext) = self.new_row(&ctx, expires_at, id_len, &secret, now);
+            match self.store.rotate(id, owner, now, row.clone()).await? {
+                ApiKeyRotateOutcome::Rotated => {
+                    self.events
+                        .dispatch(SpJwtEvent::ApiKeyRevoked { api_key_id: id });
+                    self.events.dispatch(SpJwtEvent::ApiKeyCreated {
+                        api_key_id: row.id,
+                        owner_type: row.owner_type.clone(),
+                        owner_id: row.owner_id.clone(),
+                    });
+                    self.events.dispatch(SpJwtEvent::ApiKeyRotated {
+                        old_api_key_id: id,
+                        api_key_id: row.id,
+                    });
+                    return Ok(ApiKeyPlaintextResult {
+                        plaintext_key: Secret::new(plaintext),
+                        api_key: row,
+                    });
+                }
+                ApiKeyRotateOutcome::Unavailable => return Err(bad_key()),
+                ApiKeyRotateOutcome::DuplicatePublicId => {}
+            }
+        }
+        Err(SpJwtError::Store(
+            "could not allocate a unique api key public id".into(),
+        ))
+    }
+
+    /// Revokes a key. Idempotent: an unknown or already revoked key is `Ok`, keeps its first
+    /// revocation time and emits no event.
+    pub async fn revoke_api_key(&self, id: Uuid) -> SpJwtResult<()> {
+        if self.store.revoke(id, None, self.clock.now_unix()).await? {
+            self.events
+                .dispatch(SpJwtEvent::ApiKeyRevoked { api_key_id: id });
+        }
+        Ok(())
+    }
+
+    /// Revokes a key of `owner_type`/`owner_id` only. `false` when the key is unknown, belongs
+    /// to someone else or is already revoked (the host answers 404 for all three).
+    pub async fn revoke_api_key_owned(
+        &self,
+        owner_type: &str,
+        owner_id: &str,
+        id: Uuid,
+    ) -> SpJwtResult<bool> {
+        let revoked = self
+            .store
+            .revoke(id, Some((owner_type, owner_id)), self.clock.now_unix())
+            .await?;
+        if revoked {
+            self.events
+                .dispatch(SpJwtEvent::ApiKeyRevoked { api_key_id: id });
+        }
+        Ok(revoked)
+    }
+
+    /// Revokes every live key of an owner and returns how many changed (no per-key events,
+    /// as in PHP).
+    pub async fn revoke_api_keys_for_owner(
+        &self,
+        owner_type: &str,
+        owner_id: &str,
+    ) -> SpJwtResult<u64> {
+        self.store
+            .revoke_for_owner(owner_type, owner_id, self.clock.now_unix())
+            .await
     }
 }

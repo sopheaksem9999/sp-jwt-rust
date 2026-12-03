@@ -127,6 +127,7 @@ pub struct SpyStore {
     pub finds: AtomicU32,
     pub inserts: AtomicU32,
     pub touches: AtomicU32,
+    pub rotates: AtomicU32,
     pub fail_touch: std::sync::atomic::AtomicBool,
     pub duplicates: AtomicU32,
     pub seen_public_ids: Mutex<Vec<String>>,
@@ -139,6 +140,7 @@ impl SpyStore {
             finds: AtomicU32::new(0),
             inserts: AtomicU32::new(0),
             touches: AtomicU32::new(0),
+            rotates: AtomicU32::new(0),
             fail_touch: Default::default(),
             duplicates: AtomicU32::new(0),
             seen_public_ids: Mutex::new(Vec::new()),
@@ -212,7 +214,17 @@ impl ApiKeyStore for SpyStore {
         now: i64,
         new_row: ApiKeyRecord,
     ) -> BoxFuture<'a, SpJwtResult<ApiKeyRotateOutcome>> {
-        self.inner.rotate(old_id, owner, now, new_row)
+        Box::pin(async move {
+            self.rotates.fetch_add(1, Ordering::SeqCst);
+            if self
+                .duplicates
+                .try_update(Ordering::SeqCst, Ordering::SeqCst, |d| d.checked_sub(1))
+                .is_ok()
+            {
+                return Ok(ApiKeyRotateOutcome::DuplicatePublicId);
+            }
+            self.inner.rotate(old_id, owner, now, new_row).await
+        })
     }
 }
 
