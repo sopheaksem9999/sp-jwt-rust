@@ -76,8 +76,10 @@ pub fn second_rsa_test_keys() -> TestKeyMaterial {
 
 /// A configuration with one active key `test-key` of `algorithm`, issuer `https://issuer.test`.
 pub fn test_config(algorithm: SpAlgorithm) -> SpJwtConfig {
-    let mut cfg = SpJwtConfig::default();
-    cfg.algorithm = algorithm.as_str().to_owned();
+    let mut cfg = SpJwtConfig {
+        algorithm: algorithm.as_str().to_owned(),
+        ..SpJwtConfig::default()
+    };
     cfg.keys.active_kid = Some("test-key".to_owned());
     cfg.keys
         .items

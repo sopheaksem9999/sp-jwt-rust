@@ -266,3 +266,55 @@ pub(crate) fn build(
         public_pem: public.pem,
     })
 }
+
+/// A freshly generated pair: PKCS#8 private PEM (secret) and SPKI public PEM.
+pub struct GeneratedKeyPair {
+    pub private_pem: Secret,
+    pub public_pem: String,
+}
+
+/// Generates a key pair for `algorithm` with the OS random source (RSA 2048, P-256, P-384,
+/// Ed25519). Generation failures carry no key text.
+pub fn generate_pair(algorithm: SpAlgorithm) -> SpJwtResult<GeneratedKeyPair> {
+    use rand::rngs::OsRng;
+    let failed = || SpJwtError::Crypto("key generation failed".into());
+    let pair = |private: Option<Secret>, public: Option<String>| {
+        Some(GeneratedKeyPair {
+            private_pem: private?,
+            public_pem: public?,
+        })
+    };
+    let generated = match algorithm.family() {
+        KeyFamily::Rsa => {
+            let k = rsa::RsaPrivateKey::new(&mut OsRng, MIN_RSA_BITS).map_err(|_| failed())?;
+            pair(
+                secret_of(&k),
+                rsa::RsaPublicKey::from(&k)
+                    .to_public_key_pem(LineEnding::LF)
+                    .ok(),
+            )
+        }
+        KeyFamily::P256 => {
+            let k = p256::SecretKey::random(&mut OsRng);
+            pair(
+                secret_of(&k),
+                k.public_key().to_public_key_pem(LineEnding::LF).ok(),
+            )
+        }
+        KeyFamily::P384 => {
+            let k = p384::SecretKey::random(&mut OsRng);
+            pair(
+                secret_of(&k),
+                k.public_key().to_public_key_pem(LineEnding::LF).ok(),
+            )
+        }
+        KeyFamily::Ed25519 => {
+            let k = ed25519_dalek::SigningKey::generate(&mut OsRng);
+            pair(
+                secret_of(&k),
+                k.verifying_key().to_public_key_pem(LineEnding::LF).ok(),
+            )
+        }
+    };
+    generated.ok_or_else(failed)
+}

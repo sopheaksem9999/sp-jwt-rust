@@ -295,3 +295,18 @@ fn reconfigure_applies_a_new_compromised_list_atomically() {
     assert!(r.reconfigure(&cfg).is_err());
     assert!(r.for_verification("test-key").is_ok());
 }
+
+#[test]
+fn rsa_key_under_2048_bits_is_refused() {
+    use rsa::pkcs8::{EncodePrivateKey, LineEnding};
+    let weak = rsa::RsaPrivateKey::new(&mut rand::rngs::OsRng, 1024).unwrap();
+    let pem = weak.to_pkcs8_pem(LineEnding::LF).unwrap();
+    let mut cfg = test_config(SpAlgorithm::Rs256);
+    let mut item = sp_jwt_rust::SpKeyItemConfig {
+        state: "active".into(),
+        ..Default::default()
+    };
+    item.private_key = Some(Secret::new(pem.as_str()));
+    cfg.keys.items.insert("test-key".into(), item);
+    assert!(ConfigSigningKeyRepository::new(&cfg).is_err());
+}

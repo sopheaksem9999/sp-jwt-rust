@@ -17,6 +17,7 @@ use crate::signing::{ConfigSigningKeyRepository, SigningKey, SigningKeyRepositor
 use crate::store::{
     AccessTokenRecord, IssuedRows, MemoryTokenStore, RefreshTokenRecord, RotateOutcome, TokenStore,
 };
+use crate::token::JwtCodec;
 
 /// What a host injects into the provider (builder methods on [`SpJwtRustServiceProvider`]).
 #[derive(Clone, Default)]
@@ -205,6 +206,11 @@ impl ServiceProvider for SpJwtRustServiceProvider {
             .add(laravel::db::migrations!("database/migrations"));
 
         let config = app.config().section::<SpJwtConfig>().clone();
+        let clock: Arc<dyn Clock> = self
+            .registry
+            .clock
+            .clone()
+            .unwrap_or_else(|| Arc::new(SystemClock));
         let keys: Arc<dyn SigningKeyRepository> = match ConfigSigningKeyRepository::new(&config) {
             Ok(repo) => Arc::new(repo),
             Err(error) => Arc::new(UnavailableKeys(error)),
@@ -216,6 +222,7 @@ impl ServiceProvider for SpJwtRustServiceProvider {
                 crate::http::register_jwks_route(route, repo, &keys_cfg);
             });
         }
+        app.instance(JwtCodec::new(keys.clone(), &config, clock.clone()));
         app.instance_as(keys);
         let env = AppEnv::from_config(app.config());
         let mut bound = BoundServices::default();
@@ -233,11 +240,6 @@ impl ServiceProvider for SpJwtRustServiceProvider {
         if self.registry.authenticator.is_some() {
             bound.insert("authenticator");
         }
-        let clock: Arc<dyn Clock> = self
-            .registry
-            .clock
-            .clone()
-            .unwrap_or_else(|| Arc::new(SystemClock));
         let services = Arc::new(SpJwtServices {
             config,
             clock,

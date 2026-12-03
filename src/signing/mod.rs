@@ -11,7 +11,7 @@ mod repository;
 pub use algorithm::{KeyFamily, SpAlgorithm};
 #[cfg(feature = "jwks")]
 pub use jwks::JwksFormatter;
-pub use key::MIN_RSA_BITS;
 pub(crate) use key::valid_kid;
+pub use key::{GeneratedKeyPair, MIN_RSA_BITS, generate_pair};
 pub use key::{KeyState, SigningKey};
 pub use repository::{ConfigSigningKeyRepository, SigningKeyRepository, key_issues};

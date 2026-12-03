@@ -42,8 +42,10 @@ pub use secret::Secret;
 #[cfg(feature = "jwks")]
 pub use signing::JwksFormatter;
 pub use signing::{
-    ConfigSigningKeyRepository, KeyState, SigningKey, SigningKeyRepository, SpAlgorithm,
+    ConfigSigningKeyRepository, GeneratedKeyPair, KeyState, SigningKey, SigningKeyRepository,
+    SpAlgorithm, generate_pair,
 };
+pub use token::{AccessClaims, JwtCodec, NewAccessClaims, TokenSubject};
 
 pub use store::{
     AccessTokenRecord, IssuedRows, MemoryTokenStore, RefreshTokenRecord, RotateOutcome, TokenStore,
