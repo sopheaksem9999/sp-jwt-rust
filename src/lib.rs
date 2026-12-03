@@ -14,6 +14,7 @@ pub mod signing;
 pub mod store;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
+pub mod token;
 
 pub use clock::{Clock, FixedClock, SystemClock};
 pub use config::{
