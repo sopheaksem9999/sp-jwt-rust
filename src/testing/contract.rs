@@ -498,3 +498,13 @@ where
         print_env,
     })
 }
+
+/// Refuses `APP_ENV` values that name a production environment: the harness hands out a working
+/// token and a known user, so it must never run there. The example calls this before it boots.
+pub fn refuse_production(app_env: Option<&str>) -> Result<(), String> {
+    let value = app_env.unwrap_or("").trim().to_ascii_lowercase();
+    if matches!(value.as_str(), "production" | "prod" | "live") {
+        return Err("the contract harness refuses to run with APP_ENV=production".to_owned());
+    }
+    Ok(())
+}

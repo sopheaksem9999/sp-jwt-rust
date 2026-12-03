@@ -316,3 +316,20 @@ async fn chunked_oversize_body_is_json_413_over_a_real_socket() {
         "{text}"
     );
 }
+
+#[test]
+fn harness_refuses_to_start_in_production() {
+    use sp_jwt_rust::testing::refuse_production;
+    for env in ["production", "Production", " PRODUCTION ", "prod", "live"] {
+        assert!(refuse_production(Some(env)).is_err(), "{env}");
+    }
+    for env in [
+        None,
+        Some(""),
+        Some("local"),
+        Some("testing"),
+        Some("development"),
+    ] {
+        assert!(refuse_production(env).is_ok(), "{env:?}");
+    }
+}

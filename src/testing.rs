@@ -7,7 +7,7 @@ mod contract;
 pub use contract::{
     CONTRACT_USER_EMAIL, ContractArgs, ContractDirectory, ContractEnv, ContractFlags,
     DEFAULT_CONTRACT_PORT, contract_app, contract_app_for, contract_app_with, parse_contract_args,
-    seed_contract_user,
+    refuse_production, seed_contract_user,
 };
 
 use std::collections::HashMap;

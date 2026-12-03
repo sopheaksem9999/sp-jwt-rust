@@ -7,11 +7,15 @@
 //! and never written to disk. Stop it with Ctrl+C or `SIGTERM`.
 
 use sp_jwt_rust::testing::{
-    ContractFlags, contract_app_for, parse_contract_args, seed_contract_user,
+    ContractFlags, contract_app_for, parse_contract_args, refuse_production, seed_contract_user,
 };
 
 #[tokio::main]
 async fn main() {
+    if let Err(message) = refuse_production(std::env::var("APP_ENV").ok().as_deref()) {
+        eprintln!("contract_server: {message}");
+        std::process::exit(2);
+    }
     let args = match parse_contract_args(std::env::args().skip(1)) {
         Ok(args) => args,
         Err(message) => {
