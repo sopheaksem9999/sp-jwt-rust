@@ -87,9 +87,23 @@ pub fn test_config(algorithm: SpAlgorithm) -> SpJwtConfig {
 }
 
 /// Environment of a valid test configuration. The hash key is a test-only constant.
-pub const TEST_ENV: [(&str, &str); 3] = [
+pub const TEST_ENV: [(&str, &str); 5] = [
     ("SP_JWT_STORE", "memory"),
     ("SP_JWT_ACTIVE_KID", "test-key"),
+    (
+        "SP_JWT_PRIVATE_KEY_PATH",
+        concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/keys/rsa_private.pem"
+        ),
+    ),
+    (
+        "SP_JWT_PUBLIC_KEY_PATH",
+        concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/keys/rsa_public.pem"
+        ),
+    ),
     (
         "SP_JWT_REFRESH_HASH_KEY",
         "test-only-hash-key-0123456789abcdef0123456789abcdef",

@@ -7,6 +7,7 @@ pub mod console;
 pub mod contracts;
 pub mod error;
 pub mod guards;
+pub mod http;
 pub mod provider;
 pub mod secret;
 pub mod signing;
@@ -33,8 +34,12 @@ pub use contracts::{
 };
 pub use error::{BoxFuture, SpJwtError, SpJwtResult};
 pub use guards::{AccessTokenAuthenticator, JwtGuard, bearer_token, jwt_request_guard};
+#[cfg(feature = "jwks")]
+pub use http::register_jwks_route;
 pub use provider::{SpJwtRegistry, SpJwtRustServiceProvider, SpJwtServices};
 pub use secret::Secret;
+#[cfg(feature = "jwks")]
+pub use signing::JwksFormatter;
 pub use signing::{
     ConfigSigningKeyRepository, KeyState, SigningKey, SigningKeyRepository, SpAlgorithm,
 };

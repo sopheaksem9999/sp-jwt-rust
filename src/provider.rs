@@ -13,6 +13,7 @@ use crate::console::validate::{BoundServices, ValidationContext, validation_repo
 use crate::contracts::{SubjectResolver, TokenContextValidator};
 use crate::error::{BoxFuture, SpJwtError, SpJwtResult};
 use crate::guards::{AccessTokenAuthenticator, JwtGuard};
+use crate::signing::{ConfigSigningKeyRepository, SigningKey, SigningKeyRepository};
 use crate::store::{
     AccessTokenRecord, IssuedRows, MemoryTokenStore, RefreshTokenRecord, RotateOutcome, TokenStore,
 };
@@ -164,6 +165,23 @@ impl TokenStore for UnconfiguredStore {
     }
 }
 
+/// Stands in when the key configuration is invalid; `boot()` refuses to start in that case, so
+/// these errors only surface if boot was skipped (fail closed: nothing signs or verifies).
+struct UnavailableKeys(SpJwtError);
+
+impl SigningKeyRepository for UnavailableKeys {
+    fn active(&self) -> SpJwtResult<SigningKey> {
+        Err(self.0.clone())
+    }
+    fn for_verification(&self, _kid: &str) -> SpJwtResult<SigningKey> {
+        Err(SpJwtError::Unauthenticated)
+    }
+    fn public_keys(&self, _active_only: bool) -> SpJwtResult<Vec<SigningKey>> {
+        Err(self.0.clone())
+    }
+    fn flush(&self) {}
+}
+
 impl ServiceProvider for SpJwtRustServiceProvider {
     fn config(&self, config: &mut Config, env: &Env) {
         config.discover(env!("CARGO_CRATE_NAME"), env);
@@ -187,6 +205,18 @@ impl ServiceProvider for SpJwtRustServiceProvider {
             .add(laravel::db::migrations!("database/migrations"));
 
         let config = app.config().section::<SpJwtConfig>().clone();
+        let keys: Arc<dyn SigningKeyRepository> = match ConfigSigningKeyRepository::new(&config) {
+            Ok(repo) => Arc::new(repo),
+            Err(error) => Arc::new(UnavailableKeys(error)),
+        };
+        #[cfg(feature = "jwks")]
+        {
+            let (repo, keys_cfg) = (keys.clone(), config.keys.clone());
+            app.routing().routes(move |route| {
+                crate::http::register_jwks_route(route, repo, &keys_cfg);
+            });
+        }
+        app.instance_as(keys);
         let env = AppEnv::from_config(app.config());
         let mut bound = BoundServices::default();
         let store: Arc<dyn TokenStore> = match (&self.registry.token_store, config.store) {

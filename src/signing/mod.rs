@@ -3,10 +3,14 @@
 //! module except through `token::JwtCodec::sign`.
 
 mod algorithm;
+#[cfg(feature = "jwks")]
+mod jwks;
 mod key;
 mod repository;
 
 pub use algorithm::{KeyFamily, SpAlgorithm};
+#[cfg(feature = "jwks")]
+pub use jwks::JwksFormatter;
 pub use key::MIN_RSA_BITS;
 pub(crate) use key::valid_kid;
 pub use key::{KeyState, SigningKey};
