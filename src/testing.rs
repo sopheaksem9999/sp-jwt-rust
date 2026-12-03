@@ -3,11 +3,15 @@
 //! the in-memory store and a valid test configuration.
 
 mod contract;
+#[cfg(feature = "mfa")]
+mod contract_mfa;
 
+#[cfg(feature = "mfa")]
+pub use contract::CONTRACT_MFA_EMAIL;
 pub use contract::{
     CONTRACT_USER_EMAIL, ContractArgs, ContractDirectory, ContractEnv, ContractFlags,
-    DEFAULT_CONTRACT_PORT, contract_app, contract_app_for, contract_app_with, parse_contract_args,
-    refuse_production, seed_contract_user,
+    DEFAULT_CONTRACT_PORT, contract_app, contract_app_for, contract_app_mfa, contract_app_with,
+    parse_contract_args, refuse_production, seed_contract_user,
 };
 
 use std::collections::HashMap;

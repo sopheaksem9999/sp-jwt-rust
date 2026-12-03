@@ -31,6 +31,8 @@ async fn main() {
         for line in seed_contract_user(&app).await.lines() {
             println!("{line}");
         }
+        // The gate stops reading the credentials at this line.
+        println!("SP_CONTRACT_END=1");
     }
     eprintln!("contract_server: listening on http://{}", args.addr);
     if let Err(error) = app.serve(args.addr).await {

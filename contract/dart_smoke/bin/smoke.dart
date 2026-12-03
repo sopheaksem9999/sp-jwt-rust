@@ -1,9 +1,12 @@
 // Live smoke: the sp_jwt_auth Dart client against the sp-jwt-rust contract harness.
 // Reads SP_CONTRACT_URL, SP_CONTRACT_USER_EMAIL and SP_CONTRACT_USER_PASSWORD; never prints a
-// token. Exits non-zero on the first failed expectation.
+// token or code. Exits non-zero on the first failed expectation. When SP_CONTRACT_MFA_EMAIL and
+// SP_CONTRACT_MFA_PASSWORD are set (the harness runs with CONTRACT_MFA=1) it also drives the
+// OTP second factor.
 import 'dart:io';
 
 import 'package:dio/dio.dart';
+import 'package:sp_jwt_auth/mfa.dart';
 import 'package:sp_jwt_auth/sp_jwt_auth.dart';
 
 void expect(bool ok, String what) {
@@ -109,4 +112,49 @@ Future<void> main() async {
   expect(await refreshStatus(liveRefresh) == 401, 'logout revoked the session');
 
   stdout.writeln('OK login/refresh/reuse/logout');
+
+  // OTP second factor (only against a harness started with CONTRACT_MFA=1)
+  final mfaEmail = Platform.environment['SP_CONTRACT_MFA_EMAIL'] ?? '';
+  if (mfaEmail.isEmpty) {
+    stdout.writeln('SKIP second factor (no SP_CONTRACT_MFA_EMAIL)');
+    return;
+  }
+  final store3 = MemoryTokenStore();
+  final auth3 = client(store3);
+  final first3 = await auth3.login({
+    'email': mfaEmail,
+    'password': env('SP_CONTRACT_MFA_PASSWORD'),
+  });
+  expect(first3 is SecondFactorRequiredResult, 'mfa login asks for a second factor');
+  expect(await store3.read() == null, 'no session before the second factor');
+  final challengeId = (first3 as SecondFactorRequiredResult).challengeId;
+  Future<String> lastCode() async {
+    final res = await dio.getUri(base.resolve('/__contract/last-otp'));
+    return (res.data as Map)['code'] as String;
+  }
+
+  final code = await lastCode();
+  final wrong = code == '000000' ? '000001' : '000000';
+  var wrongRejected = false;
+  try {
+    await MfaModule(auth3).verify(challengeId: challengeId, code: wrong);
+  } on DioException catch (e) {
+    wrongRejected = e.response?.statusCode == 401;
+  }
+  expect(wrongRejected, 'a wrong code is 401');
+  final done = await MfaModule(auth3).verify(challengeId: challengeId, code: code);
+  expect(done is AuthenticatedResult, 'the right code completes the login');
+  final session3 = await store3.read();
+  expect(
+    session3 != null && (session3.refreshToken ?? '').isNotEmpty,
+    'the second factor stores a session',
+  );
+  var replayRejected = false;
+  try {
+    await MfaModule(auth3).verify(challengeId: challengeId, code: code);
+  } on DioException catch (e) {
+    replayRejected = e.response?.statusCode == 401;
+  }
+  expect(replayRejected, 'a used code is 401');
+  stdout.writeln('OK second factor (otp)');
 }

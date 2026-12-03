@@ -121,3 +121,7 @@ required-features = ["mfa"]
 [[test]]
 name = "mfa_validate"
 required-features = ["mfa"]
+
+[[test]]
+name = "mfa_contract"
+required-features = ["mfa"]
