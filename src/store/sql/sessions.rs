@@ -18,7 +18,7 @@ use uuid::Uuid;
 
 use super::dialect::Dialect;
 use super::rows::{ACCESS, REFRESH, get, read_ts, required_ts, ts};
-use super::{ATTEMPTS, SqlTokenStore, query_error, rotate, sql};
+use super::{REVOKE_ATTEMPTS, SqlTokenStore, query_error, rotate, sql};
 use crate::error::{BoxFuture, SpJwtResult};
 use crate::store::session::{SessionRow, SessionStore};
 
@@ -255,7 +255,7 @@ impl SessionStore for SqlTokenStore {
             let at = ts(now)?;
             let stmts = SessionSql::render(d, false);
             let stmts = &stmts;
-            conn.transaction_with_attempts(ATTEMPTS, async |tx| {
+            conn.transaction_with_attempts(REVOKE_ATTEMPTS, async |tx| {
                 if let Some(lock) = &stmts.owned_lock {
                     tx.query(sql(lock.clone()))
                         .bind(session_id)
@@ -296,7 +296,7 @@ impl SessionStore for SqlTokenStore {
             let at = ts(now)?;
             let stmts = SessionSql::render(d, except_session.is_some());
             let stmts = &stmts;
-            conn.transaction_with_attempts(ATTEMPTS, async |tx| {
+            conn.transaction_with_attempts(REVOKE_ATTEMPTS, async |tx| {
                 if let Some(lock) = &stmts.device_lock {
                     let mut q = tx
                         .query(sql(lock.clone()))

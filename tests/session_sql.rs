@@ -350,3 +350,56 @@ async fn fifty_concurrent_revokes_of_one_session_one_positive_result(app: Applic
     assert_eq!(results.iter().sum::<u64>(), 2);
     assert!(!live_access(&*s, &rows).await && !live_refresh(&*s, &rows).await);
 }
+
+/// SQLite rejects `FOR UPDATE`, so forcing the MySQL / PostgreSQL rendering onto this database
+/// proves that every revoke runs its row lock (a test that cannot reach the live databases).
+#[laravel::test(app = create)]
+async fn every_revoke_runs_its_row_lock_on_the_locking_dialects_and_none_on_sqlite(
+    app: Application,
+) {
+    let plain = migrated(&app).await;
+    let user = format!("lock{}", Uuid::new_v4().simple());
+    for dialect in [Dialect::Mysql, Dialect::Postgres] {
+        let s = SqlTokenStore::new(None).with_dialect_for_tests(dialect);
+        let session = sid();
+        put(&plain, &Spec::new(&user, session).device("d")).await;
+        let failed = |what: &str, r: Result<(), sp_jwt_rust::SpJwtError>| {
+            assert!(r.is_err(), "{dialect:?} {what} did not run its row lock");
+        };
+        failed(
+            "revoke_owned_session",
+            s.revoke_owned_session("user", &user, session, NOW)
+                .await
+                .map(|_| ()),
+        );
+        failed(
+            "revoke_device_sessions",
+            s.revoke_device_sessions("user", &user, "d", None, NOW)
+                .await
+                .map(|_| ()),
+        );
+        failed(
+            "revoke_session",
+            s.revoke_session(session, NOW).await.map(|_| ()),
+        );
+        failed(
+            "revoke_subject",
+            s.revoke_subject("user", &user, None, NOW).await.map(|_| ()),
+        );
+        failed(
+            "revoke_subject (except)",
+            s.revoke_subject("user", &user, Some(sid()), NOW)
+                .await
+                .map(|_| ()),
+        );
+        assert_eq!(
+            live_refresh_rows().await,
+            1,
+            "a failed lock changes nothing"
+        );
+        // The same calls on the SQLite rendering succeed and revoke.
+        let lite = SqlTokenStore::new(None).with_dialect_for_tests(Dialect::Sqlite);
+        lite.revoke_subject("user", &user, None, NOW).await.unwrap();
+        assert_eq!(live_refresh_rows().await, 0);
+    }
+}

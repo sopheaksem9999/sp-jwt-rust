@@ -148,3 +148,38 @@ fn every_statement_names_both_owner_columns_for_each_table_it_touches() {
         assert!(sql.owned_access.contains("user_type") && sql.owned_refresh.contains("user_id"));
     }
 }
+
+#[test]
+fn revoke_subject_and_revoke_session_lock_live_refresh_rows_first_on_postgres_and_mysql() {
+    let pg = SqlTokenStore::render_revoke_locks(Dialect::Postgres, true);
+    assert_eq!(
+        pg.session.as_deref(),
+        Some(
+            "SELECT id FROM sp_jwt_refresh_tokens WHERE session_id = $1 AND revoked_at IS NULL FOR UPDATE"
+        )
+    );
+    assert_eq!(
+        pg.subject.as_deref(),
+        Some(
+            "SELECT id FROM sp_jwt_refresh_tokens WHERE user_type = $1 AND user_id = $2 AND revoked_at IS NULL AND session_id <> $3 FOR UPDATE"
+        )
+    );
+    let plain = SqlTokenStore::render_revoke_locks(Dialect::Postgres, false);
+    assert_eq!(
+        plain.subject.as_deref(),
+        Some(
+            "SELECT id FROM sp_jwt_refresh_tokens WHERE user_type = $1 AND user_id = $2 AND revoked_at IS NULL FOR UPDATE"
+        )
+    );
+    let my = SqlTokenStore::render_revoke_locks(Dialect::Mysql, true);
+    assert_eq!(
+        my.session.as_deref(),
+        Some(positional(pg.session.as_deref().unwrap()).as_str())
+    );
+    assert_eq!(
+        my.subject.as_deref(),
+        Some(positional(pg.subject.as_deref().unwrap()).as_str())
+    );
+    let lite = SqlTokenStore::render_revoke_locks(Dialect::Sqlite, true);
+    assert_eq!((lite.session, lite.subject), (None, None));
+}
