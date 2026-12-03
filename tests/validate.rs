@@ -34,6 +34,7 @@ fn valid_cfg() -> SpJwtConfig {
 fn report(cfg: &SpJwtConfig, env: &AppEnv) -> ValidationReport {
     let mut bound = BoundServices::default();
     bound.insert("token_store");
+    bound.insert("subject_resolver");
     validation_report(&ValidationContext {
         cfg,
         env,
@@ -251,4 +252,33 @@ fn validate_checks_every_hash_key_and_a_compromised_active_key() {
     let mut c = valid_cfg();
     c.hash_keys.items.get_mut("default").unwrap().state = "compromised".into();
     assert!(error_keys(&report(&c, &env)).contains(&"hash_keys.active_id"));
+}
+
+#[test]
+fn validate_reports_a_missing_subject_resolver_and_passes_once_bound() {
+    let cfg = SpJwtConfig::default();
+    let env = AppEnv::new("testing", false);
+    let report = |bound: &BoundServices| {
+        validation_report(&ValidationContext {
+            cfg: &cfg,
+            env: &env,
+            store_kind: cfg.store,
+            bound,
+        })
+    };
+    let mut bound = BoundServices::default();
+    bound.insert("token_store");
+    assert!(
+        report(&bound)
+            .errors
+            .iter()
+            .any(|e| e.key == "subject_resolver")
+    );
+    bound.insert("subject_resolver");
+    assert!(
+        !report(&bound)
+            .errors
+            .iter()
+            .any(|e| e.key == "subject_resolver")
+    );
 }

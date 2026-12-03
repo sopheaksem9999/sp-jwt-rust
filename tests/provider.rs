@@ -5,7 +5,7 @@ use std::sync::Arc;
 use laravel::foundation::ApplicationBuilder;
 use laravel::testing::prelude::*;
 use sp_jwt_rust::contracts::SubjectResolver;
-use sp_jwt_rust::testing::{TEST_ENV, test_app, test_builder};
+use sp_jwt_rust::testing::{TEST_ENV, bare_builder, test_app, test_builder};
 use sp_jwt_rust::{
     AppEnv, FixedClock, MemoryTokenStore, SpJwtConfig, SpJwtRustServiceProvider, SpJwtServices,
     TokenStore,
@@ -21,7 +21,7 @@ async fn provider_binds_services_and_config(app: Application) {
     assert_eq!(services.config.guard, "api");
     // the provider binds its own TokenService as the authenticator
     assert!(services.authenticator.is_some());
-    assert!(services.resolver.is_none());
+    assert!(services.resolver.is_some()); // the harness default
     assert!(services.validators.is_empty());
     assert!(app.config().get::<SpJwtConfig>().is_some());
     // Debug never prints configured secrets
@@ -502,4 +502,38 @@ async fn foreign_keys_cascade_and_null_on_delete_and_a_second_migrate_is_a_no_op
         .await
         .unwrap();
     assert_eq!(count("sp_jwt_refresh_tokens").await, 0);
+}
+
+#[laravel::test]
+async fn boot_refuses_a_configuration_without_a_subject_resolver() {
+    let err = bare_builder(SpJwtRustServiceProvider::new())
+        .create()
+        .boot()
+        .await
+        .expect_err("a missing subject resolver must fail boot closed")
+        .to_string();
+    assert!(err.contains("subject_resolver"), "{err}");
+}
+
+#[laravel::test]
+async fn bootstrap_commands_still_boot_without_a_subject_resolver() {
+    let app = bare_builder(
+        SpJwtRustServiceProvider::new().with_invocation(vec!["app".into(), "sp-jwt:keys".into()]),
+    )
+    .create();
+    app.boot()
+        .await
+        .expect("keys bootstrap bypasses validation");
+}
+
+#[laravel::test]
+async fn a_bound_subject_resolver_boots() {
+    let app = bare_builder(
+        SpJwtRustServiceProvider::new()
+            .with_subject_resolver(Arc::new(sp_jwt_rust::testing::StaticSubjectResolver::new())),
+    )
+    .create();
+    app.boot().await.expect("resolver bound");
+    let bound = app.resolve::<sp_jwt_rust::BoundServices>().await;
+    assert!(bound.contains("subject_resolver"));
 }

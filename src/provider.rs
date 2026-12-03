@@ -86,6 +86,10 @@ impl SpJwtRustServiceProvider {
         self
     }
 
+    pub(crate) fn has_subject_resolver(&self) -> bool {
+        self.registry.resolver.is_some()
+    }
+
     #[must_use]
     pub fn with_subject_resolver(mut self, resolver: Arc<dyn SubjectResolver>) -> Self {
         self.registry.resolver = Some(resolver);
@@ -229,6 +233,9 @@ impl ServiceProvider for SpJwtRustServiceProvider {
         };
         // The token service needs a usable hash key; with an invalid hash key configuration
         // nothing is bound (and `boot()` refuses to start, see `console::validate`).
+        if self.registry.resolver.is_some() {
+            bound.insert("subject_resolver");
+        }
         let token_service = HashKeyRepository::new(&config.hash_keys)
             .ok()
             .map(Arc::new)

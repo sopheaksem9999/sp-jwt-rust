@@ -53,6 +53,8 @@ Rotation is single-flight: concurrent refreshes with one token produce exactly o
 
 The default store for `SP_JWT_STORE=database` is `SqlTokenStore` over the application's database connection (PostgreSQL, MySQL/MariaDB, SQLite); host code can supply its own with `with_token_store`. Timestamps are stored as UTC wall-clock values, which matches a table written by the PHP package when its `app.timezone` is `UTC`. Events (`TokenIssued`, `TokenRefreshed`, `TokenRevoked`, `RefreshTokenReuseDetected`, `AllUserTokensRevoked`, `SessionRevoked`, `NewDeviceLogin`) carry ids only and go to the application's event dispatcher; override the destination with `with_event_sink`. `LaravelEventSink` delivers in the background and only inside an application scope (request, command, scope); an event raised elsewhere, or refused by the dispatcher, is reported with a fixed one-line warning on stderr (event name only) instead of being dropped silently. Hosts that alert on `RefreshTokenReuseDetected` should supply their own sink with `with_event_sink`.
 
+Refresh needs a `SubjectResolver` (`with_subject_resolver`) to find the account again. A configuration without one is refused at boot (and reported by `sp-jwt:validate` as `subject_resolver`); `sp-jwt:keys` and `sp-jwt:validate` still run without it. Timezone: the `app.timezone != UTC` warning of the PHP validator is not implemented (the framework config exposes no timezone); keep the database on UTC.
+
 ## Bridging to your own principal type
 
 The crate defines its own `JwtPrincipal` and never depends on another auth crate. If your application has its own principal type, add a small middleware that reads `JwtPrincipal` from the request extensions and inserts yours.

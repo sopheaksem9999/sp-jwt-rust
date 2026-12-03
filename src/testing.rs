@@ -245,6 +245,17 @@ pub const TEST_ENV: [(&str, &str); 5] = [
 
 /// A testing application builder with `provider` registered and [`TEST_ENV`] applied.
 pub fn test_builder(provider: SpJwtRustServiceProvider) -> ApplicationBuilder {
+    // Booting refuses a configuration without a subject resolver, so default one in.
+    let provider = if !provider.has_subject_resolver() {
+        provider.with_subject_resolver(Arc::new(StaticSubjectResolver::new()))
+    } else {
+        provider
+    };
+    bare_builder(provider)
+}
+
+/// Like [`test_builder`] but injects nothing: no default subject resolver.
+pub fn bare_builder(provider: SpJwtRustServiceProvider) -> ApplicationBuilder {
     Application::configure()
         .for_testing(env!("CARGO_MANIFEST_DIR"))
         .with_envs(TEST_ENV)
