@@ -1,0 +1,513 @@
+// projects/sp-jwt-rust/src/testing/contract.rs
+//! The contract harness (SPAPI-41 Task 6): a loopback-only application the JS and Dart client
+//! suites run against.
+//!
+//! Everything secret is ephemeral: the RSA signing key is generated once per process and handed
+//! to the configuration inline (never written to disk), the refresh-token HMAC key is random, and
+//! the seeded user's password and the throwaway access token only live in memory (and in the
+//! `--print-env` output the caller asked for). The server binds loopback only; the argument
+//! parser refuses anything else.
+//!
+//! Routes: the package's `GET /.well-known/sp-jwt-auth/jwks.json`, `POST /auth/token/refresh`
+//! and `POST /auth/token/revoke`, plus the host-style routes the client suites call:
+//! `POST /auth/login`, `POST /auth/refresh` (the refresh handler; `?case=` is ignored),
+//! `POST /auth/logout` (the revoke handler) and `GET /me` behind [`AuthenticateJwt`].
+
+use std::collections::HashMap;
+use std::fmt;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::sync::{Arc, Mutex, OnceLock};
+
+use laravel::container::Inject;
+use laravel::foundation::Application;
+use laravel::http::header::{CACHE_CONTROL, PRAGMA};
+use laravel::http::middleware::LimitBody;
+use laravel::http::{HeaderValue, IntoResponse, Json, Request, Response};
+use rand::RngCore;
+use rand::rngs::OsRng;
+use serde_json::{Value, json};
+use subtle::ConstantTimeEq;
+
+use super::{StaticSubjectResolver, TestSubject, bare_builder};
+use crate::SpJwtRustServiceProvider;
+use crate::config::{
+    RefreshTransport, ResponseEnvelopeMode, SpHashKeyItemConfig, SpJwtConfig, SpKeyItemConfig,
+};
+use crate::contracts::{JwtPrincipal, JwtSubject, SubjectResolver, TokenContext};
+use crate::error::{BoxFuture, SpJwtResult};
+use crate::guards::AuthenticateJwt;
+use crate::http::{RefreshCookie, failure_body, register_host_token_routes, token_payload};
+use crate::provider::SpJwtServices;
+use crate::secret::Secret;
+use crate::signing::{SpAlgorithm, generate_pair};
+use crate::token::TokenService;
+
+/// The seeded user (overridable with `SP_CONTRACT_USER_EMAIL`).
+pub const CONTRACT_USER_EMAIL: &str = "contract@example.test";
+
+/// The port `contract_server` listens on unless `--port` says otherwise.
+pub const DEFAULT_CONTRACT_PORT: u16 = 18000;
+
+const KID: &str = "contract-key";
+const MAX_LOGIN_BODY: usize = 16 * 1024;
+
+/// Which optional suites a run enables. Only the base (`auth` / `verify`) suites are wired in
+/// Phase 1; the flags are read and recorded so the later phases can switch features on without
+/// changing the command line.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ContractFlags {
+    pub mfa: bool,
+    pub first_factor_otp: bool,
+    pub sessions: bool,
+    pub account: bool,
+    pub api_keys: bool,
+    pub devices: bool,
+    pub oauth: bool,
+}
+
+impl ContractFlags {
+    /// `CONTRACT_MFA`, `CONTRACT_OTP`, `CONTRACT_SESSIONS`, `CONTRACT_ACCOUNT`,
+    /// `CONTRACT_API_KEYS`, `CONTRACT_DEVICES`, `CONTRACT_OAUTH`; a flag is on for `1`.
+    pub fn from_env() -> Self {
+        let on = |name: &str| std::env::var(name).is_ok_and(|v| v == "1");
+        Self {
+            mfa: on("CONTRACT_MFA"),
+            first_factor_otp: on("CONTRACT_OTP"),
+            sessions: on("CONTRACT_SESSIONS"),
+            account: on("CONTRACT_ACCOUNT"),
+            api_keys: on("CONTRACT_API_KEYS"),
+            devices: on("CONTRACT_DEVICES"),
+            oauth: on("CONTRACT_OAUTH"),
+        }
+    }
+}
+
+/// What the client suites need to reach the harness. Secrets are [`Secret`]s: `Debug` redacts
+/// them and only [`lines`](Self::lines) writes them out, for the caller that asked.
+#[derive(Clone)]
+pub struct ContractEnv {
+    pub base_url: String,
+    pub issuer: String,
+    /// A valid access token of the seeded user.
+    pub access_token: Secret,
+    pub user_email: String,
+    pub user_password: Secret,
+}
+
+impl ContractEnv {
+    /// `KEY=value` lines for `--print-env`. Contains secrets: print only on request.
+    pub fn lines(&self) -> Vec<String> {
+        vec![
+            format!("SP_CONTRACT_URL={}", self.base_url),
+            format!("SP_CONTRACT_TOKEN={}", self.access_token.expose()),
+            format!("SP_CONTRACT_ISSUER={}", self.issuer),
+            format!("SP_CONTRACT_USER_EMAIL={}", self.user_email),
+            format!("SP_CONTRACT_USER_PASSWORD={}", self.user_password.expose()),
+        ]
+    }
+}
+
+impl fmt::Debug for ContractEnv {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ContractEnv")
+            .field("base_url", &self.base_url)
+            .field("issuer", &self.issuer)
+            .field("access_token", &"[redacted]")
+            .field("user_email", &self.user_email)
+            .field("user_password", &"[redacted]")
+            .finish()
+    }
+}
+
+/// The in-memory user directory: the subject resolver and the credential check.
+pub struct ContractDirectory {
+    issuer: String,
+    users: Mutex<HashMap<String, ContractUser>>,
+    resolver: StaticSubjectResolver,
+}
+
+#[derive(Clone)]
+struct ContractUser {
+    id: String,
+    password: Secret,
+}
+
+impl ContractDirectory {
+    fn new(issuer: &str) -> Self {
+        Self {
+            issuer: issuer.to_owned(),
+            users: Mutex::new(HashMap::new()),
+            resolver: StaticSubjectResolver::new(),
+        }
+    }
+
+    fn add(&self, email: &str, password: Secret) -> String {
+        let id = uuid::Uuid::new_v4().to_string();
+        self.resolver.add(TestSubject::new(&id));
+        if let Ok(mut users) = self.users.lock() {
+            users.insert(
+                email.to_owned(),
+                ContractUser {
+                    id: id.clone(),
+                    password,
+                },
+            );
+        }
+        id
+    }
+
+    /// The user id when `email` / `password` match; the comparison is constant time and an
+    /// unknown email costs the same as a wrong password.
+    fn authenticate(&self, email: &str, password: &str) -> Option<String> {
+        let user = self.users.lock().ok().and_then(|u| u.get(email).cloned());
+        let known = user.is_some();
+        let expected = user.as_ref().map_or_else(
+            || "unknown-user-placeholder".to_owned(),
+            |u| u.password.expose().to_owned(),
+        );
+        let equal: bool = expected.as_bytes().ct_eq(password.as_bytes()).into();
+        match user {
+            Some(user) if known && equal => Some(user.id),
+            _ => None,
+        }
+    }
+
+    fn email_of(&self, id: &str) -> Option<String> {
+        let users = self.users.lock().ok()?;
+        users
+            .iter()
+            .find(|(_, user)| user.id == id)
+            .map(|(email, _)| email.clone())
+    }
+}
+
+impl SubjectResolver for ContractDirectory {
+    fn find<'a>(
+        &'a self,
+        subject_type: &'a str,
+        id: &'a str,
+    ) -> BoxFuture<'a, SpJwtResult<Option<Arc<dyn JwtSubject>>>> {
+        self.resolver.find(subject_type, id)
+    }
+}
+
+/// One RSA pair for the whole process (generation is slow in debug builds); never written out.
+fn process_key_pair() -> Option<&'static (Secret, String)> {
+    static PAIR: OnceLock<Option<(Secret, String)>> = OnceLock::new();
+    PAIR.get_or_init(|| {
+        generate_pair(SpAlgorithm::Rs256)
+            .ok()
+            .map(|pair| (pair.private_pem, pair.public_pem))
+    })
+    .as_ref()
+}
+
+fn random_hex(bytes: usize) -> String {
+    let mut buf = vec![0u8; bytes];
+    OsRng.fill_bytes(&mut buf);
+    buf.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn apply_contract_config(cfg: &mut SpJwtConfig, issuer: &str, transport: RefreshTransport) {
+    cfg.issuer = Some(issuer.to_owned());
+    cfg.algorithm = SpAlgorithm::Rs256.as_str().to_owned();
+    cfg.keys.active_kid = Some(KID.to_owned());
+    cfg.keys.items.clear();
+    if let Some((private_pem, public_pem)) = process_key_pair() {
+        cfg.keys.items.insert(
+            KID.to_owned(),
+            SpKeyItemConfig {
+                state: "active".to_owned(),
+                private_key: Some(private_pem.clone()),
+                public_key: Some(public_pem.clone()),
+                ..SpKeyItemConfig::default()
+            },
+        );
+    }
+    cfg.hash_keys.active_id = "default".to_owned();
+    cfg.hash_keys.items.clear();
+    cfg.hash_keys.items.insert(
+        "default".to_owned(),
+        SpHashKeyItemConfig {
+            state: "active".to_owned(),
+            key: Some(Secret::new(random_hex(32))),
+        },
+    );
+    cfg.token_endpoints.enabled = true;
+    cfg.token_endpoints.response_envelope = ResponseEnvelopeMode::Raw;
+    cfg.token_endpoints.refresh_transport = transport;
+    // The host aliases (`/auth/refresh`, `/auth/logout`) sit beside `/auth/token/*`, so a browser
+    // must send the refresh cookie to all of `/auth`.
+    cfg.token_endpoints.refresh_cookie.path = Some("/auth".to_owned());
+}
+
+fn no_store(mut response: Response) -> Response {
+    let headers = response.headers_mut();
+    headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    headers.insert(PRAGMA, HeaderValue::from_static("no-cache"));
+    response
+}
+
+fn json_response(status: u16, body: &Value) -> Response {
+    no_store(Json(body).into_response().with_status(status))
+}
+
+fn unauthenticated() -> Response {
+    json_response(
+        401,
+        &failure_body(&ResponseEnvelopeMode::Raw, 401, "Unauthenticated."),
+    )
+}
+
+fn server_error() -> Response {
+    json_response(
+        500,
+        &failure_body(&ResponseEnvelopeMode::Raw, 500, "Server Error."),
+    )
+}
+
+/// `POST /auth/login`: `{email, password}` -> `{user:{id,email}, token:{...}}`. Every failure
+/// (missing field, wrong type, wrong password, unknown user) is the same `401`.
+async fn login(
+    services: Inject<SpJwtServices>,
+    tokens: Inject<TokenService>,
+    directory: Inject<ContractDirectory>,
+    mut request: Request,
+) -> Response {
+    let services: Arc<SpJwtServices> = services.into();
+    let tokens: Arc<TokenService> = tokens.into();
+    let directory: Arc<ContractDirectory> = directory.into();
+    let _ = request.load_input().await;
+    let credentials = request
+        .content()
+        .and_then(|bytes| serde_json::from_slice::<Value>(bytes.as_ref()).ok());
+    let field = |name: &str| {
+        credentials
+            .as_ref()
+            .and_then(|v| v.get(name))
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+    };
+    let (Some(email), Some(password)) = (field("email"), field("password")) else {
+        return unauthenticated();
+    };
+    let Some(id) = directory.authenticate(&email, &password) else {
+        return unauthenticated();
+    };
+    let Ok(cookie) = RefreshCookie::new(&services.config.token_endpoints) else {
+        return server_error();
+    };
+    let cookie = cookie.with_clock(services.clock.clone());
+    let Ok(context) = TokenContext::new() else {
+        return server_error();
+    };
+    let Ok(pair) = tokens
+        .issue_token_pair(&TestSubject::new(&id), context)
+        .await
+    else {
+        return server_error();
+    };
+    let now = services.clock.now_unix();
+    let body = json!({
+        "user": { "id": id, "email": email },
+        "token": token_payload(&pair, now, cookie.uses_body()),
+    });
+    let mut response = json_response(200, &body);
+    if cookie.try_attach(response.headers_mut(), &pair).is_err() {
+        return server_error();
+    }
+    response
+}
+
+/// `GET /me` (behind [`AuthenticateJwt`]).
+async fn me(directory: Inject<ContractDirectory>, request: Request) -> Response {
+    let directory: Arc<ContractDirectory> = directory.into();
+    let Some(principal) = request.extension::<JwtPrincipal>() else {
+        return unauthenticated();
+    };
+    match directory.email_of(&principal.subject_id) {
+        Some(email) => json_response(200, &json!({ "id": principal.subject_id, "email": email })),
+        None => unauthenticated(),
+    }
+}
+
+/// The harness application: refresh transport `body`, the default issuer and no optional suite.
+pub fn contract_app() -> Application {
+    contract_app_with(ContractFlags::from_env())
+}
+
+/// The harness application for `flags` (transport from `CONTRACT_TRANSPORT`, default `body`).
+pub fn contract_app_with(flags: ContractFlags) -> Application {
+    let transport = std::env::var("CONTRACT_TRANSPORT").unwrap_or_else(|_| "body".to_owned());
+    contract_app_for(
+        flags,
+        &format!("http://127.0.0.1:{DEFAULT_CONTRACT_PORT}"),
+        &transport,
+    )
+}
+
+/// The harness application with an explicit `issuer` and refresh `transport` (`body`, `cookie`
+/// or `both`; anything else is `body`). Panics only when the in-process crypto is unusable.
+pub fn contract_app_for(flags: ContractFlags, issuer: &str, transport: &str) -> Application {
+    let _ = flags; // Phase 1 wires the base suites only.
+    let transport = match transport {
+        "cookie" => RefreshTransport::Cookie,
+        "both" => RefreshTransport::Both,
+        _ => RefreshTransport::Body,
+    };
+    let issuer = issuer.trim_end_matches('/').to_owned();
+    let directory = Arc::new(ContractDirectory::new(&issuer));
+    let email = std::env::var("SP_CONTRACT_USER_EMAIL")
+        .ok()
+        .filter(|e| !e.trim().is_empty())
+        .unwrap_or_else(|| CONTRACT_USER_EMAIL.to_owned());
+    let password = std::env::var("SP_CONTRACT_USER_PASSWORD")
+        .ok()
+        .filter(|p| !p.is_empty())
+        .unwrap_or_else(|| random_hex(16));
+    directory.add(&email, Secret::new(password));
+
+    let provider = SpJwtRustServiceProvider::new().with_subject_resolver(directory.clone());
+    let config_issuer = issuer.clone();
+    let services_directory = directory.clone();
+    bare_builder(provider)
+        .with_config(move |config, _| {
+            apply_contract_config(
+                config.section_mut::<SpJwtConfig>(),
+                &config_issuer,
+                transport,
+            );
+        })
+        .with_services(move |app| {
+            app.instance_as(services_directory);
+            app.routing().routes(|route| {
+                route
+                    .post("/auth/login", login)
+                    .middleware(LimitBody::bytes(MAX_LOGIN_BODY));
+                route.get("/me", me).middleware(AuthenticateJwt);
+                register_host_token_routes(
+                    route,
+                    "/auth/refresh",
+                    "/auth/logout",
+                    ResponseEnvelopeMode::Raw,
+                );
+            });
+        })
+        .create()
+}
+
+/// Issues a throwaway access token for the seeded user and describes the harness. The
+/// `base_url` is the issuer (the harness serves on it).
+pub async fn seed_contract_user(app: &Application) -> ContractEnv {
+    let directory: Arc<ContractDirectory> = app.resolve::<ContractDirectory>().await.into();
+    let tokens: Arc<TokenService> = app.resolve::<TokenService>().await.into();
+    let (email, user) = directory
+        .users
+        .lock()
+        .ok()
+        .and_then(|users| users.iter().next().map(|(e, u)| (e.clone(), u.clone())))
+        .unwrap_or_default_user();
+    let access_token = match TokenContext::new() {
+        Ok(context) => tokens
+            .issue_token_pair(&TestSubject::new(&user.id), context)
+            .await
+            .map(|pair| pair.access_token)
+            .unwrap_or_else(|_| Secret::new("")),
+        Err(_) => Secret::new(""),
+    };
+    ContractEnv {
+        base_url: directory.issuer.clone(),
+        issuer: directory.issuer.clone(),
+        access_token,
+        user_email: email,
+        user_password: user.password,
+    }
+}
+
+trait OrDefaultUser {
+    fn unwrap_or_default_user(self) -> (String, ContractUser);
+}
+
+impl OrDefaultUser for Option<(String, ContractUser)> {
+    fn unwrap_or_default_user(self) -> (String, ContractUser) {
+        self.unwrap_or_else(|| {
+            (
+                String::new(),
+                ContractUser {
+                    id: String::new(),
+                    password: Secret::new(""),
+                },
+            )
+        })
+    }
+}
+
+/// The parsed `contract_server` command line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContractArgs {
+    pub addr: SocketAddr,
+    pub print_env: bool,
+}
+
+/// Parses `--port N` / `--port=N` (1-65535, default 18000), `--bind <ipv4 loopback>` and
+/// `--print-env`. Anything that is not an IPv4 loopback address is refused, so the harness (which
+/// hands out a working token) can never listen on a reachable interface.
+pub fn parse_contract_args<I, S>(args: I) -> Result<ContractArgs, String>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let mut port = DEFAULT_CONTRACT_PORT;
+    let mut bind = Ipv4Addr::LOCALHOST;
+    let mut print_env = false;
+    let mut iter = args.into_iter();
+    while let Some(arg) = iter.next() {
+        let arg = arg.as_ref();
+        let (name, inline) = match arg.split_once('=') {
+            Some((name, value)) => (name, Some(value.to_owned())),
+            None => (arg, None),
+        };
+        let mut value = |what: &str| -> Result<String, String> {
+            match inline.clone() {
+                Some(value) => Ok(value),
+                None => iter
+                    .next()
+                    .map(|v| v.as_ref().to_owned())
+                    .ok_or_else(|| format!("{what} needs a value")),
+            }
+        };
+        match name {
+            "--port" => {
+                port = value("--port")?
+                    .parse::<u16>()
+                    .ok()
+                    .filter(|p| *p != 0)
+                    .ok_or("--port must be 1-65535")?;
+            }
+            "--bind" => {
+                let text = value("--bind")?;
+                bind = text
+                    .parse::<Ipv4Addr>()
+                    .ok()
+                    .filter(Ipv4Addr::is_loopback)
+                    .ok_or("--bind accepts only an IPv4 loopback address (127.0.0.1)")?;
+            }
+            "--print-env" if inline.is_none() => print_env = true,
+            _ => return Err(format!("unknown argument: {name}")),
+        }
+    }
+    Ok(ContractArgs {
+        addr: SocketAddr::new(IpAddr::V4(bind), port),
+        print_env,
+    })
+}
+
+/// Refuses `APP_ENV` values that name a production environment: the harness hands out a working
+/// token and a known user, so it must never run there. The example calls this before it boots.
+pub fn refuse_production(app_env: Option<&str>) -> Result<(), String> {
+    let value = app_env.unwrap_or("").trim().to_ascii_lowercase();
+    if matches!(value.as_str(), "production" | "prod" | "live") {
+        return Err("the contract harness refuses to run with APP_ENV=production".to_owned());
+    }
+    Ok(())
+}

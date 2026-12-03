@@ -39,7 +39,10 @@ pub use error::{BoxFuture, SpJwtError, SpJwtResult};
 #[cfg(any(test, feature = "testing"))]
 pub use events::RecordingEventSink;
 pub use events::{EventSink, LaravelEventSink, NullEventSink, SpJwtEvent};
-pub use guards::{AccessTokenAuthenticator, JwtGuard, bearer_token, jwt_request_guard};
+pub use guards::{
+    AccessTokenAuthenticator, AuthenticateJwt, JwtGuard, RequireAnyJwtScope, RequireJwtScope,
+    bearer_token, jwt_request_guard,
+};
 #[cfg(feature = "jwks")]
 pub use http::register_jwks_route;
 pub use provider::{SpJwtRegistry, SpJwtRustServiceProvider, SpJwtServices};
