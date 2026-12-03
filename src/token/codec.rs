@@ -3,20 +3,43 @@
 
 use std::sync::Arc;
 
-use jsonwebtoken::{EncodingKey, Header};
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use jsonwebtoken::{DecodingKey, EncodingKey, Header, Validation};
+use serde_json::Value;
 
 use super::claims::{AccessClaims, NewAccessClaims};
 use crate::clock::Clock;
 use crate::config::SpJwtConfig;
 use crate::contracts::RESERVED_CLAIMS;
 use crate::error::{SpJwtError, SpJwtResult};
-use crate::signing::{KeyFamily, SigningKeyRepository};
+use crate::signing::{KeyFamily, SigningKeyRepository, valid_kid};
 
-/// Why a token was rejected (tests only; callers only ever see `Unauthenticated`).
+/// Why a token was rejected. Callers of [`JwtCodec::verify`] only ever see `Unauthenticated`;
+/// the cause is visible through `verify_detailed` (tests / `testing` feature).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VerifyFailure {
+    /// Over 8 KiB.
+    TooLarge,
+    /// Not three non-empty base64url segments, header/payload not a JSON object, or claims of
+    /// the wrong type or missing.
     Malformed,
+    /// Missing, non-string or malformed `kid`.
+    BadKid,
+    /// `kid` unknown, removed, compromised or not verify-capable.
+    UnknownKey,
+    /// Header `alg` differs from the key's configured algorithm (includes `none`, `HS*`).
+    AlgMismatch,
+    BadSignature,
+    Expired,
+    NotYetValid,
+    IssuedInFuture,
+    Issuer,
+    Audience,
 }
+
+/// Tokens longer than this are refused before any parsing.
+const MAX_TOKEN_BYTES: usize = 8 * 1024;
 
 pub struct JwtCodec {
     repo: Arc<dyn SigningKeyRepository>,
@@ -112,5 +135,88 @@ impl JwtCodec {
         header.kid = Some(key.kid.clone());
         let jwt = jsonwebtoken::encode(&header, claims, &encoding_key).map_err(crypto)?;
         Ok((jwt, key.kid))
+    }
+
+    /// Verifies a token and returns its claims. Every failure is `Unauthenticated`.
+    ///
+    /// The header `alg` is only compared with the algorithm configured for the key; it never
+    /// selects a verification path. Time checks use the injected clock, with `skew` on `exp`,
+    /// `nbf` and `iat`.
+    pub fn verify(&self, jwt: &str) -> SpJwtResult<AccessClaims> {
+        self.verify_inner(jwt)
+            .map_err(|_| SpJwtError::Unauthenticated)
+    }
+
+    /// Like [`JwtCodec::verify`] but names the cause (never sent to clients).
+    #[cfg(any(test, feature = "testing"))]
+    pub fn verify_detailed(&self, jwt: &str) -> Result<AccessClaims, VerifyFailure> {
+        self.verify_inner(jwt)
+    }
+
+    fn verify_inner(&self, jwt: &str) -> Result<AccessClaims, VerifyFailure> {
+        use VerifyFailure as F;
+        if jwt.len() > MAX_TOKEN_BYTES {
+            return Err(F::TooLarge);
+        }
+        let segments: Vec<&str> = jwt.split('.').collect();
+        if segments.len() != 3 || segments.iter().any(|s| s.is_empty()) {
+            return Err(F::Malformed);
+        }
+        let object = |segment: &str| -> Result<Value, F> {
+            let raw = URL_SAFE_NO_PAD.decode(segment).map_err(|_| F::Malformed)?;
+            let value: Value = serde_json::from_slice(&raw).map_err(|_| F::Malformed)?;
+            value.is_object().then_some(value).ok_or(F::Malformed)
+        };
+        let header = object(segments[0])?;
+        let payload = object(segments[1])?;
+
+        let kid = header
+            .get("kid")
+            .and_then(Value::as_str)
+            .filter(|k| valid_kid(k))
+            .ok_or(F::BadKid)?;
+        let key = self.repo.for_verification(kid).map_err(|_| F::UnknownKey)?;
+        if header.get("alg").and_then(Value::as_str) != Some(key.algorithm.as_str()) {
+            return Err(F::AlgMismatch);
+        }
+
+        let decoding_key = match key.algorithm.family() {
+            KeyFamily::Rsa => DecodingKey::from_rsa_pem(key.public_pem.as_bytes()),
+            KeyFamily::P256 | KeyFamily::P384 => {
+                DecodingKey::from_ec_pem(key.public_pem.as_bytes())
+            }
+            KeyFamily::Ed25519 => DecodingKey::from_ed_pem(key.public_pem.as_bytes()),
+        }
+        .map_err(|_| F::UnknownKey)?;
+        // Signature only, with exactly one algorithm: claims are checked below against the
+        // injected clock.
+        let mut validation = Validation::new(key.algorithm.jwt());
+        validation.validate_exp = false;
+        validation.validate_nbf = false;
+        validation.validate_aud = false;
+        validation.required_spec_claims.clear();
+        jsonwebtoken::decode::<Value>(jwt, &decoding_key, &validation)
+            .map_err(|_| F::BadSignature)?;
+
+        let claims: AccessClaims = serde_json::from_value(payload).map_err(|_| F::Malformed)?;
+        let now = self.clock.now_unix();
+        if now.saturating_sub(self.skew) >= claims.exp {
+            return Err(F::Expired);
+        }
+        if claims.nbf > now.saturating_add(self.skew) {
+            return Err(F::NotYetValid);
+        }
+        if claims.iat > now.saturating_add(self.skew) {
+            return Err(F::IssuedInFuture);
+        }
+        if claims.iss != self.issuer {
+            return Err(F::Issuer);
+        }
+        if let Some(expected) = &self.audience
+            && claims.aud.as_ref() != Some(expected)
+        {
+            return Err(F::Audience);
+        }
+        Ok(claims)
     }
 }
