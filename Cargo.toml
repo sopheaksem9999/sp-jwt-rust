@@ -134,3 +134,7 @@ required-features = ["first-factor-otp"]
 [[test]]
 name = "ffotp_ratelimit"
 required-features = ["first-factor-otp"]
+
+[[test]]
+name = "ffotp_broker"
+required-features = ["first-factor-otp"]

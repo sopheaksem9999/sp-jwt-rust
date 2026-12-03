@@ -125,6 +125,18 @@ pub enum SpJwtEvent {
         otp_id: Uuid,
         reason: String,
     },
+    FirstFactorOtpVerified {
+        otp_id: Uuid,
+    },
+    FirstFactorOtpFailed {
+        otp_id: Uuid,
+    },
+    FirstFactorOtpExpired {
+        otp_id: Uuid,
+    },
+    FirstFactorOtpLocked {
+        otp_id: Uuid,
+    },
 }
 
 /// Where events go. Dispatch is synchronous and must not fail: a sink that cannot deliver
@@ -168,6 +180,10 @@ impl SpJwtEvent {
             Self::OtpCodeExpired { .. } => "OtpCodeExpired",
             Self::OtpCodeLocked { .. } => "OtpCodeLocked",
             Self::OtpDeliveryFailed { .. } => "OtpDeliveryFailed",
+            Self::FirstFactorOtpVerified { .. } => "FirstFactorOtpVerified",
+            Self::FirstFactorOtpFailed { .. } => "FirstFactorOtpFailed",
+            Self::FirstFactorOtpExpired { .. } => "FirstFactorOtpExpired",
+            Self::FirstFactorOtpLocked { .. } => "FirstFactorOtpLocked",
         }
     }
 }

@@ -212,3 +212,339 @@ pub async fn ffotp_store_contract(store: &dyn FirstFactorOtpStore) {
     store.delete(id(4)).await.unwrap();
     assert_eq!(store.find(id(4)).await.unwrap(), None);
 }
+
+// ---------------------------------------------------------------------------------------------
+// Broker rig (Tasks 3 and 4)
+// ---------------------------------------------------------------------------------------------
+
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+use sp_jwt_rust::modules::first_factor::{
+    FirstFactorOtpBroker, FirstFactorOtpRatePolicy, FirstFactorParts, FirstFactorUserResolver,
+    MemoryFirstFactorOtpStore, TestModePolicy,
+};
+use sp_jwt_rust::modules::otp::{OtpChannelSender, OtpDestination, OtpDispatch, OtpSenders};
+use sp_jwt_rust::security::MemoryRateLimitStore;
+use sp_jwt_rust::testing::{TestSubject, token_service_with};
+use sp_jwt_rust::{
+    AppEnv, BoxFuture, FixedClock, JwtSubject, MemoryTokenStore, RecordingEventSink,
+    SpFirstFactorOtpConfig, SpJwtError, SpJwtResult, TokenService,
+};
+
+/// A legacy sender that remembers the plaintext codes it was handed.
+#[derive(Default)]
+pub struct Capture {
+    pub sent: Mutex<Vec<(Uuid, String, String)>>,
+    pub fail: AtomicBool,
+}
+
+impl Capture {
+    pub fn last_code(&self) -> String {
+        self.sent
+            .lock()
+            .unwrap()
+            .last()
+            .map(|(_, code, _)| code.clone())
+            .expect("a code was sent")
+    }
+
+    pub fn count(&self) -> usize {
+        self.sent.lock().unwrap().len()
+    }
+}
+
+impl OtpChannelSender for Capture {
+    fn send<'a>(&'a self, d: &'a OtpDispatch) -> BoxFuture<'a, SpJwtResult<()>> {
+        Box::pin(async move {
+            if self.fail.load(Ordering::SeqCst) {
+                return Err(SpJwtError::Store(
+                    "https://gateway.invalid/?key=SECRET".into(),
+                ));
+            }
+            self.sent.lock().unwrap().push((
+                d.otp_id,
+                d.code.expose().to_owned(),
+                d.destination.normalized.clone(),
+            ));
+            Ok(())
+        })
+    }
+}
+
+/// A resolver over a fixed set of users keyed by normalized destination; `create` registers a
+/// new user unless `reject_signup` is set. Counts its calls.
+#[derive(Default)]
+pub struct StubResolver {
+    pub users: Mutex<Vec<(String, String)>>,
+    pub resolves: AtomicUsize,
+    pub creates: AtomicUsize,
+    pub created_types: Mutex<Vec<Option<String>>>,
+    pub verified_marks: Mutex<Vec<(String, String)>>,
+    pub reject_signup: AtomicBool,
+    pub fail: AtomicBool,
+    next: AtomicUsize,
+}
+
+impl StubResolver {
+    pub fn with_user(self, destination: &str, id: &str) -> Self {
+        self.users
+            .lock()
+            .unwrap()
+            .push((destination.to_owned(), id.to_owned()));
+        self
+    }
+
+    fn lookup(&self, destination: &str) -> Option<Arc<dyn JwtSubject>> {
+        self.users
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(d, _)| d == destination)
+            .map(|(_, id)| Arc::new(TestSubject::new(id)) as Arc<dyn JwtSubject>)
+    }
+}
+
+impl FirstFactorUserResolver for StubResolver {
+    fn resolve<'a>(
+        &'a self,
+        dest: &'a OtpDestination,
+        _purpose: &'a str,
+    ) -> BoxFuture<'a, SpJwtResult<Option<Arc<dyn JwtSubject>>>> {
+        Box::pin(async move {
+            self.resolves.fetch_add(1, Ordering::SeqCst);
+            if self.fail.load(Ordering::SeqCst) {
+                return Err(SpJwtError::Store("db password=hunter2 refused".into()));
+            }
+            Ok(self.lookup(&dest.normalized))
+        })
+    }
+
+    fn create<'a>(
+        &'a self,
+        dest: &'a OtpDestination,
+        _purpose: &'a str,
+        requested_type: Option<&'a str>,
+    ) -> BoxFuture<'a, SpJwtResult<Option<Arc<dyn JwtSubject>>>> {
+        Box::pin(async move {
+            self.creates.fetch_add(1, Ordering::SeqCst);
+            self.created_types
+                .lock()
+                .unwrap()
+                .push(requested_type.map(str::to_owned));
+            if self.reject_signup.load(Ordering::SeqCst) {
+                return Ok(None);
+            }
+            let n = self.next.fetch_add(1, Ordering::SeqCst) + 100;
+            self.users
+                .lock()
+                .unwrap()
+                .push((dest.normalized.clone(), n.to_string()));
+            Ok(self.lookup(&dest.normalized))
+        })
+    }
+
+    fn mark_destination_verified<'a>(
+        &'a self,
+        subject: &'a dyn JwtSubject,
+        channel: &'a str,
+    ) -> BoxFuture<'a, SpJwtResult<()>> {
+        Box::pin(async move {
+            self.verified_marks
+                .lock()
+                .unwrap()
+                .push((subject.jwt_subject_id(), channel.to_owned()));
+            Ok(())
+        })
+    }
+}
+
+pub struct FfRig {
+    pub broker: Arc<FirstFactorOtpBroker>,
+    pub store: Arc<dyn FirstFactorOtpStore>,
+    pub clock: Arc<FixedClock>,
+    pub events: Arc<RecordingEventSink>,
+    pub sender: Arc<Capture>,
+    pub resolver: Arc<StubResolver>,
+    pub hasher: Arc<SecretHasher>,
+    pub rate_store: Arc<MemoryRateLimitStore>,
+    pub tokens: Arc<TokenService>,
+    pub token_store: Arc<MemoryTokenStore>,
+    pub cfg: SpFirstFactorOtpConfig,
+}
+
+pub const EMAIL: &str = "ann@example.com";
+
+impl FfRig {
+    pub fn dest() -> OtpDestination {
+        OtpDestination::email(EMAIL)
+    }
+
+    pub fn dest_hash(&self, dest: &OtpDestination) -> String {
+        self.hasher.hash(&dest.normalized).hash
+    }
+
+    pub fn active_rows(&self, rows: &MemoryFirstFactorOtpStore, dest: &OtpDestination) -> usize {
+        let now = self.clock.now_unix();
+        rows.rows_of(&self.dest_hash(dest))
+            .iter()
+            .filter(|r| r.verified_at.is_none() && r.expires_at > now)
+            .count()
+    }
+}
+
+use sp_jwt_rust::Clock;
+
+pub fn base_cfg() -> SpFirstFactorOtpConfig {
+    sp_jwt_rust::SpJwtConfig::default().first_factor_otp
+}
+
+pub fn rig() -> FfRig {
+    rig_with(|_| {})
+}
+
+pub fn rig_with(tweak: impl FnOnce(&mut SpFirstFactorOtpConfig)) -> FfRig {
+    rig_full(
+        Arc::new(MemoryFirstFactorOtpStore::default()),
+        "testing",
+        StubResolver::default(),
+        tweak,
+    )
+}
+
+pub fn rig_with_store(
+    store: Arc<dyn FirstFactorOtpStore>,
+    tweak: impl FnOnce(&mut SpFirstFactorOtpConfig),
+) -> FfRig {
+    rig_full(store, "testing", StubResolver::default(), tweak)
+}
+
+pub fn rig_full(
+    store: Arc<dyn FirstFactorOtpStore>,
+    env: &str,
+    resolver: StubResolver,
+    tweak: impl FnOnce(&mut SpFirstFactorOtpConfig),
+) -> FfRig {
+    let mut cfg = base_cfg();
+    tweak(&mut cfg);
+    let clock = Arc::new(FixedClock::new(NOW));
+    let events = Arc::new(RecordingEventSink::new());
+    let sender = Arc::new(Capture::default());
+    let resolver = Arc::new(resolver);
+    let hasher = hasher();
+    let rate_store = Arc::new(MemoryRateLimitStore::default());
+    let policy = Arc::new(FirstFactorOtpRatePolicy::new(
+        rate_store.clone(),
+        hasher.clone(),
+        cfg.clone(),
+        clock.clone(),
+    ));
+    let token_store = Arc::new(MemoryTokenStore::default());
+    let tokens = Arc::new(token_service_with(
+        &test_config(SpAlgorithm::Rs256),
+        clock.clone(),
+        token_store.clone(),
+        events.clone(),
+    ));
+    let broker = Arc::new(FirstFactorOtpBroker::new(FirstFactorParts {
+        store: store.clone(),
+        policy,
+        hasher: hasher.clone(),
+        senders: OtpSenders::new(None, Some(sender.clone())),
+        testmode: TestModePolicy::new(&cfg, &AppEnv::new(env, false)),
+        resolver: resolver.clone(),
+        tokens: tokens.clone(),
+        clock: clock.clone(),
+        events: events.clone(),
+        cfg: cfg.clone(),
+    }));
+    FfRig {
+        broker,
+        store,
+        clock,
+        events,
+        sender,
+        resolver,
+        hasher,
+        rate_store,
+        tokens,
+        token_store,
+        cfg,
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// A store wrapper whose `latest_active` can run a hook after reading (races between steps).
+// ---------------------------------------------------------------------------------------------
+
+type Hook =
+    Box<dyn Fn() -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> + Send + Sync>;
+
+pub struct HookedStore {
+    inner: Arc<MemoryFirstFactorOtpStore>,
+    hook: Mutex<Option<Arc<Hook>>>,
+}
+
+impl HookedStore {
+    pub fn new(inner: Arc<MemoryFirstFactorOtpStore>) -> Self {
+        Self {
+            inner,
+            hook: Mutex::new(None),
+        }
+    }
+
+    /// Runs `hook` once, right after the next `latest_active` read.
+    pub fn after_latest_active(&self, hook: Hook) {
+        *self.hook.lock().unwrap() = Some(Arc::new(hook));
+    }
+}
+
+impl FirstFactorOtpStore for HookedStore {
+    fn insert<'a>(&'a self, r: FirstFactorOtpRecord) -> BoxFuture<'a, SpJwtResult<()>> {
+        self.inner.insert(r)
+    }
+    fn delete<'a>(&'a self, id: Uuid) -> BoxFuture<'a, SpJwtResult<()>> {
+        self.inner.delete(id)
+    }
+    fn find<'a>(&'a self, id: Uuid) -> BoxFuture<'a, SpJwtResult<Option<FirstFactorOtpRecord>>> {
+        self.inner.find(id)
+    }
+    fn latest_active<'a>(
+        &'a self,
+        destination_hash: &'a str,
+        purpose: &'a str,
+        now: i64,
+    ) -> BoxFuture<'a, SpJwtResult<Option<FirstFactorOtpRecord>>> {
+        Box::pin(async move {
+            let found = self
+                .inner
+                .latest_active(destination_hash, purpose, now)
+                .await;
+            let hook = self.hook.lock().unwrap().take();
+            if let Some(hook) = hook {
+                (hook)().await;
+            }
+            found
+        })
+    }
+    fn supersede_older<'a>(
+        &'a self,
+        keep: Uuid,
+        now: i64,
+    ) -> BoxFuture<'a, SpJwtResult<Vec<Uuid>>> {
+        self.inner.supersede_older(keep, now)
+    }
+    fn raise_attempts<'a>(&'a self, id: Uuid, at_least: u16) -> BoxFuture<'a, SpJwtResult<bool>> {
+        self.inner.raise_attempts(id, at_least)
+    }
+    fn reserve_attempt<'a>(
+        &'a self,
+        id: Uuid,
+        now: i64,
+    ) -> BoxFuture<'a, SpJwtResult<Option<u16>>> {
+        self.inner.reserve_attempt(id, now)
+    }
+    fn consume<'a>(&'a self, id: Uuid, now: i64) -> BoxFuture<'a, SpJwtResult<bool>> {
+        self.inner.consume(id, now)
+    }
+}
