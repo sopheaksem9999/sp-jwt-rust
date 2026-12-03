@@ -28,6 +28,7 @@ pub struct HashedSecret {
 pub struct SecretHasher {
     keys: Arc<HashKeyRepository>,
     dummy_count: AtomicU64,
+    verify_count: AtomicU64,
 }
 
 impl std::fmt::Debug for SecretHasher {
@@ -60,6 +61,7 @@ impl SecretHasher {
         Self {
             keys,
             dummy_count: AtomicU64::new(0),
+            verify_count: AtomicU64::new(0),
         }
     }
 
@@ -79,6 +81,13 @@ impl SecretHasher {
         self.dummy_count.load(Ordering::Relaxed)
     }
 
+    /// Number of `verify` calls (tests: with [`dummy_verify_count`](Self::dummy_verify_count) it
+    /// says how many HMACs a flow computed, so "same work whatever the failure" is testable).
+    #[cfg(feature = "testing")]
+    pub fn verify_count(&self) -> u64 {
+        self.verify_count.load(Ordering::Relaxed)
+    }
+
     /// Hashes with the active key.
     pub fn hash(&self, secret: &str) -> HashedSecret {
         let key = self.keys.active();
@@ -92,6 +101,7 @@ impl SecretHasher {
     /// `hash_key_id` (`None` means the active key). An unknown or compromised key never
     /// verifies, after a dummy HMAC so the timing matches.
     pub fn verify(&self, secret: &str, stored_hash: &str, hash_key_id: Option<&str>) -> bool {
+        self.verify_count.fetch_add(1, Ordering::Relaxed);
         let key: Option<&HashKey> = match hash_key_id {
             Some(id) if !id.is_empty() => self.keys.find(id),
             _ => Some(self.keys.active()),

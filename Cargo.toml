@@ -216,3 +216,7 @@ required-features = ["account"]
 [[test]]
 name = "password_reset"
 required-features = ["account"]
+
+[[test]]
+name = "api_key_create_validate"
+required-features = ["api-keys"]
