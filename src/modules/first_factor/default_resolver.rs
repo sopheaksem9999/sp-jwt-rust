@@ -188,7 +188,7 @@ impl DefaultFirstFactorUserResolver {
             Dialect::Postgres | Dialect::Sqlite => "CAST(id AS TEXT)",
         };
         let text = format!(
-            "SELECT {cast} AS id FROM {} WHERE {} = {} ORDER BY id LIMIT 1",
+            "SELECT {cast} AS id_text FROM {} WHERE {} = {} ORDER BY id LIMIT 1",
             quote(d, &self.table),
             quote(d, column),
             d.ph(1)
@@ -199,7 +199,7 @@ impl DefaultFirstFactorUserResolver {
             .select_one()
             .await
             .map_err(|_| query_error())?;
-        row.map(|row| row.try_get::<String>("id").map_err(|_| query_error()))
+        row.map(|row| row.try_get::<String>("id_text").map_err(|_| query_error()))
             .transpose()
     }
 

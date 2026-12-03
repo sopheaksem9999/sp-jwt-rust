@@ -387,3 +387,58 @@ async fn string_primary_keys_resolve_and_are_marked_verified(_app: Application) 
             .is_some()
     );
 }
+
+// Review M7: identifiers are quoted (reserved words work) and the duplicate tie-break is numeric.
+#[laravel::test(app = create)]
+async fn reserved_word_table_and_columns_are_quoted(_app: Application) {
+    exec(
+        "CREATE TABLE \"order\" (id INTEGER PRIMARY KEY AUTOINCREMENT, \"group\" TEXT, \
+         phone TEXT, \"select\" TEXT, email_verified_at TEXT)",
+    )
+    .await;
+    exec("INSERT INTO \"order\" (\"group\") VALUES ('ann@example.com')").await;
+    let mut c = cfg("order");
+    c.destination_columns
+        .insert("email".to_owned(), "group".to_owned());
+    c.requested_type_column = "select".to_owned();
+    let r = DefaultFirstFactorUserResolver::new(&c, None).unwrap();
+    let found = r
+        .resolve(&email("ann@example.com"), "login")
+        .await
+        .unwrap()
+        .expect("found through quoted identifiers");
+    assert_eq!(found.jwt_subject_id(), "1");
+    let created = r
+        .create(&email("bob@example.com"), "login", Some("admin"))
+        .await
+        .unwrap()
+        .expect("created");
+    r.mark_destination_verified(created.as_ref(), "email")
+        .await
+        .unwrap();
+    let all = rows("SELECT \"select\", email_verified_at FROM \"order\" WHERE id = 2").await;
+    assert_eq!(all[0].try_get::<String>("select").unwrap(), "admin");
+    assert!(
+        all[0]
+            .try_get::<Option<String>>("email_verified_at")
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[laravel::test(app = create)]
+async fn duplicate_addresses_resolve_to_the_numerically_lowest_id(_app: Application) {
+    exec("CREATE TABLE dupes (id INTEGER PRIMARY KEY, email TEXT, phone TEXT)").await;
+    for id in [10, 9, 100] {
+        exec(&format!(
+            "INSERT INTO dupes (id, email) VALUES ({id}, 'ann@example.com')"
+        ))
+        .await;
+    }
+    let found = resolver("dupes")
+        .resolve(&email("ann@example.com"), "login")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(found.jwt_subject_id(), "9");
+}
