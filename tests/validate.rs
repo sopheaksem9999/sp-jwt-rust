@@ -13,7 +13,11 @@ use sp_jwt_rust::{
 const LONG_KEY: &str = "0123456789abcdef0123456789abcdef-LEAKCHECK";
 
 fn valid_cfg() -> SpJwtConfig {
-    let mut c = SpJwtConfig::default();
+    let mut c = sp_jwt_rust::testing::test_config(sp_jwt_rust::SpAlgorithm::Rs256);
+    c.keys.items.insert(
+        "k1".into(),
+        sp_jwt_rust::testing::test_keys(sp_jwt_rust::SpAlgorithm::Rs256).item("active"),
+    );
     c.keys.active_kid = Some("k1".into());
     c.hash_keys.items.insert(
         "default".into(),

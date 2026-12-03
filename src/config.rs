@@ -230,12 +230,16 @@ fn items_of<T>(pairs: impl IntoIterator<Item = (String, T)>) -> BTreeMap<String,
     pairs.into_iter().collect()
 }
 
-/// One signing key (`keys.items.<kid>`): state and key file paths (never key material).
+/// One signing key (`keys.items.<kid>`): state, key file paths or inline PEM (`Secret`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SpKeyItemConfig {
     pub state: String,
     pub private_key_path: Option<String>,
     pub public_key_path: Option<String>,
+    /// Inline PEM (PHP `private_key`); never printed (`Secret`).
+    pub private_key: Option<Secret>,
+    /// Inline PEM (PHP `public_key`).
+    pub public_key: Option<String>,
 }
 
 /// One refresh-token HMAC key (`hash_keys.items.<id>.key`).
@@ -278,6 +282,7 @@ fn read_key_items(env: &Env) -> Option<BTreeMap<String, SpKeyItemConfig>> {
                 state: "active".to_owned(),
                 private_key_path: env.get("SP_JWT_PRIVATE_KEY_PATH"),
                 public_key_path: env.get("SP_JWT_PUBLIC_KEY_PATH"),
+                ..SpKeyItemConfig::default()
             },
         )]),
         None => BTreeMap::new(),

@@ -8,12 +8,18 @@ use laravel::container::Inject;
 use crate::config::AppEnv;
 use crate::provider::SpJwtServices;
 
+#[cfg(feature = "jwks")]
+mod jwks;
+mod keys;
 pub mod validate;
 
 use validate::{BoundServices, ValidationContext, validation_report};
 
 pub fn register_commands(commands: &mut Commands) {
     commands.add::<Validate>();
+    commands.add::<keys::Keys>();
+    #[cfg(feature = "jwks")]
+    commands.add::<jwks::Jwks>();
 }
 
 /// Verify the keys, hash keys, store and configuration (never prints a value).

@@ -1,4 +1,5 @@
 // projects/sp-jwt-rust/src/provider.rs
+use std::ffi::OsString;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -13,9 +14,11 @@ use crate::console::validate::{BoundServices, ValidationContext, validation_repo
 use crate::contracts::{SubjectResolver, TokenContextValidator};
 use crate::error::{BoxFuture, SpJwtError, SpJwtResult};
 use crate::guards::{AccessTokenAuthenticator, JwtGuard};
+use crate::signing::{ConfigSigningKeyRepository, SigningKey, SigningKeyRepository};
 use crate::store::{
     AccessTokenRecord, IssuedRows, MemoryTokenStore, RefreshTokenRecord, RotateOutcome, TokenStore,
 };
+use crate::token::JwtCodec;
 
 /// What a host injects into the provider (builder methods on [`SpJwtRustServiceProvider`]).
 #[derive(Clone, Default)]
@@ -25,6 +28,7 @@ pub struct SpJwtRegistry {
     validators: Vec<Arc<dyn TokenContextValidator>>,
     clock: Option<Arc<dyn Clock>>,
     authenticator: Option<Arc<dyn AccessTokenAuthenticator>>,
+    invocation: Option<Vec<OsString>>,
 }
 
 impl std::fmt::Debug for SpJwtRegistry {
@@ -105,6 +109,30 @@ impl SpJwtRustServiceProvider {
         self.registry.authenticator = Some(authenticator);
         self
     }
+
+    /// The command line this process was started with (program name first). Defaults to
+    /// `std::env::args_os()`. `sp-jwt:keys` and `sp-jwt:validate` skip the fail-closed boot
+    /// check so they run on a fresh install; every other invocation still refuses to boot
+    /// with an invalid configuration. A host with its own CLI entry point, or a test, can
+    /// override the detected command line.
+    #[must_use]
+    pub fn with_invocation(mut self, args: Vec<OsString>) -> Self {
+        self.registry.invocation = Some(args);
+        self
+    }
+}
+
+/// Commands that must work before anything is configured: they create the first key pair or
+/// report what is missing, so `boot()` does not refuse to start for them.
+const BOOTSTRAP_COMMANDS: [&str; 2] = ["sp-jwt:keys", "sp-jwt:validate"];
+
+/// Whether `args` (program name first) invoke one of [`BOOTSTRAP_COMMANDS`]: the first
+/// argument after the program that is not an option.
+fn is_bootstrap_invocation(args: &[OsString]) -> bool {
+    args.iter()
+        .skip(1)
+        .find(|a| !a.to_string_lossy().starts_with('-'))
+        .is_some_and(|a| BOOTSTRAP_COMMANDS.iter().any(|c| a == c))
 }
 
 /// Shared by every provider instance of one application (it lives in the config), so only the
@@ -164,6 +192,23 @@ impl TokenStore for UnconfiguredStore {
     }
 }
 
+/// Stands in when the key configuration is invalid; `boot()` refuses to start in that case, so
+/// these errors only surface if boot was skipped (fail closed: nothing signs or verifies).
+struct UnavailableKeys(SpJwtError);
+
+impl SigningKeyRepository for UnavailableKeys {
+    fn active(&self) -> SpJwtResult<SigningKey> {
+        Err(self.0.clone())
+    }
+    fn for_verification(&self, _kid: &str) -> SpJwtResult<SigningKey> {
+        Err(SpJwtError::Unauthenticated)
+    }
+    fn public_keys(&self, _active_only: bool) -> SpJwtResult<Vec<SigningKey>> {
+        Err(self.0.clone())
+    }
+    fn flush(&self) {}
+}
+
 impl ServiceProvider for SpJwtRustServiceProvider {
     fn config(&self, config: &mut Config, env: &Env) {
         config.discover(env!("CARGO_CRATE_NAME"), env);
@@ -187,6 +232,24 @@ impl ServiceProvider for SpJwtRustServiceProvider {
             .add(laravel::db::migrations!("database/migrations"));
 
         let config = app.config().section::<SpJwtConfig>().clone();
+        let clock: Arc<dyn Clock> = self
+            .registry
+            .clock
+            .clone()
+            .unwrap_or_else(|| Arc::new(SystemClock));
+        let keys: Arc<dyn SigningKeyRepository> = match ConfigSigningKeyRepository::new(&config) {
+            Ok(repo) => Arc::new(repo),
+            Err(error) => Arc::new(UnavailableKeys(error)),
+        };
+        #[cfg(feature = "jwks")]
+        {
+            let (repo, keys_cfg) = (keys.clone(), config.keys.clone());
+            app.routing().routes(move |route| {
+                crate::http::register_jwks_route(route, repo, &keys_cfg);
+            });
+        }
+        app.instance(JwtCodec::new(keys.clone(), &config, clock.clone()));
+        app.instance_as(keys);
         let env = AppEnv::from_config(app.config());
         let mut bound = BoundServices::default();
         let store: Arc<dyn TokenStore> = match (&self.registry.token_store, config.store) {
@@ -203,11 +266,6 @@ impl ServiceProvider for SpJwtRustServiceProvider {
         if self.registry.authenticator.is_some() {
             bound.insert("authenticator");
         }
-        let clock: Arc<dyn Clock> = self
-            .registry
-            .clock
-            .clone()
-            .unwrap_or_else(|| Arc::new(SystemClock));
         let services = Arc::new(SpJwtServices {
             config,
             clock,
@@ -226,6 +284,14 @@ impl ServiceProvider for SpJwtRustServiceProvider {
     }
 
     async fn boot(&self, app: &Container) -> laravel::Result<()> {
+        let args: Vec<OsString> = self
+            .registry
+            .invocation
+            .clone()
+            .unwrap_or_else(|| std::env::args_os().collect());
+        if is_bootstrap_invocation(&args) {
+            return Ok(());
+        }
         let services = app.resolve::<SpJwtServices>().await?;
         let env = app.resolve::<AppEnv>().await?;
         let bound = app.resolve::<BoundServices>().await?;

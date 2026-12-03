@@ -7,11 +7,14 @@ pub mod console;
 pub mod contracts;
 pub mod error;
 pub mod guards;
+pub mod http;
 pub mod provider;
 pub mod secret;
+pub mod signing;
 pub mod store;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
+pub mod token;
 
 pub use clock::{Clock, FixedClock, SystemClock};
 pub use config::{
@@ -32,8 +35,18 @@ pub use contracts::{
 };
 pub use error::{BoxFuture, SpJwtError, SpJwtResult};
 pub use guards::{AccessTokenAuthenticator, JwtGuard, bearer_token, jwt_request_guard};
+#[cfg(feature = "jwks")]
+pub use http::register_jwks_route;
 pub use provider::{SpJwtRegistry, SpJwtRustServiceProvider, SpJwtServices};
 pub use secret::Secret;
+#[cfg(feature = "jwks")]
+pub use signing::JwksFormatter;
+pub use signing::{
+    ConfigSigningKeyRepository, GeneratedKeyPair, KeyState, SigningKey, SigningKeyRepository,
+    SpAlgorithm, generate_pair,
+};
+pub use token::{AccessClaims, JwtCodec, NewAccessClaims, TokenSubject};
+
 pub use store::{
     AccessTokenRecord, IssuedRows, MemoryTokenStore, RefreshTokenRecord, RotateOutcome, TokenStore,
 };
