@@ -112,7 +112,6 @@ impl TotpStore for MemoryTotpStore {
                     f.confirmed_at = Some(now);
                     f.last_used_step = Some(step);
                     f.failed_attempts = 0;
-                    f.locked_until = None;
                     Ok(true)
                 }
                 _ => Ok(false),
@@ -132,6 +131,7 @@ impl TotpStore for MemoryTotpStore {
         id: Uuid,
         now: i64,
         max_attempts: u16,
+        lockout_secs: i64,
     ) -> BoxFuture<'a, SpJwtResult<TotpReservation>> {
         Box::pin(async move {
             match self.lock()?.factors.get_mut(&id) {
@@ -139,6 +139,12 @@ impl TotpStore for MemoryTotpStore {
                     if f.failed_attempts < max_attempts
                         && f.locked_until.is_none_or(|until| until <= now) =>
                 {
+                    if f.failed_attempts.saturating_add(1) >= max_attempts {
+                        let until = now.saturating_add(lockout_secs);
+                        f.failed_attempts = 0;
+                        f.locked_until = Some(until);
+                        return Ok(TotpReservation::Exhausted { until });
+                    }
                     f.failed_attempts += 1;
                     Ok(TotpReservation::Reserved {
                         count: f.failed_attempts,
@@ -149,11 +155,12 @@ impl TotpStore for MemoryTotpStore {
         })
     }
 
-    fn lock<'a>(&'a self, id: Uuid, until: i64) -> BoxFuture<'a, SpJwtResult<()>> {
+    fn release_lock<'a>(&'a self, id: Uuid, until: i64) -> BoxFuture<'a, SpJwtResult<()>> {
         Box::pin(async move {
-            if let Some(f) = self.lock()?.factors.get_mut(&id) {
-                f.locked_until = Some(until);
-                f.failed_attempts = 0;
+            if let Some(f) = self.lock()?.factors.get_mut(&id)
+                && f.locked_until == Some(until)
+            {
+                f.locked_until = None;
             }
             Ok(())
         })
@@ -165,7 +172,6 @@ impl TotpStore for MemoryTotpStore {
                 Some(f) if f.last_used_step.is_none_or(|last| last < step) => {
                     f.last_used_step = Some(step);
                     f.failed_attempts = 0;
-                    f.locked_until = None;
                     Ok(true)
                 }
                 _ => Ok(false),

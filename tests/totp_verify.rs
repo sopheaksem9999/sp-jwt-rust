@@ -275,6 +275,9 @@ struct CountingTotpStore {
     granted: Arc<AtomicUsize>,
     /// When set, every `find_factor` waits here, so all callers read the same stale factor.
     gate: Option<Arc<tokio::sync::Barrier>>,
+    /// When set, the response of the reservation that is the `n`th granted one is lost (the
+    /// write is committed, the caller sees a store error), like a dropped connection.
+    lose_response_of: Option<usize>,
 }
 
 impl TotpStore for CountingTotpStore {
@@ -313,17 +316,21 @@ impl TotpStore for CountingTotpStore {
         id: Uuid,
         now: i64,
         max: u16,
+        lockout: i64,
     ) -> BoxFuture<'a, SpJwtResult<TotpReservation>> {
         Box::pin(async move {
-            let out = self.inner.reserve_attempt(id, now, max).await?;
-            if matches!(out, TotpReservation::Reserved { .. }) {
-                self.granted.fetch_add(1, Ordering::SeqCst);
+            let out = self.inner.reserve_attempt(id, now, max, lockout).await?;
+            if !matches!(out, TotpReservation::Locked) {
+                let nth = self.granted.fetch_add(1, Ordering::SeqCst) + 1;
+                if self.lose_response_of == Some(nth) {
+                    return Err(SpJwtError::Store("connection lost".into()));
+                }
             }
             Ok(out)
         })
     }
-    fn lock<'a>(&'a self, id: Uuid, until: i64) -> BoxFuture<'a, SpJwtResult<()>> {
-        self.inner.lock(id, until)
+    fn release_lock<'a>(&'a self, id: Uuid, until: i64) -> BoxFuture<'a, SpJwtResult<()>> {
+        self.inner.release_lock(id, until)
     }
     fn accept_step<'a>(&'a self, id: Uuid, step: i64) -> BoxFuture<'a, SpJwtResult<bool>> {
         self.inner.accept_step(id, step)
@@ -358,6 +365,7 @@ async fn one_hundred_parallel_wrong_codes_never_exceed_max_attempts_comparisons_
             inner: r.store.clone(),
             granted: granted.clone(),
             gate: None,
+            lose_response_of: None,
         }),
         r.hasher.clone(),
         r.challenges.clone(),
@@ -381,6 +389,62 @@ async fn one_hundred_parallel_wrong_codes_never_exceed_max_attempts_comparisons_
     assert!(r.factor("1").await.locked_until.is_some());
     // Even the right code is refused while locked.
     assert!(is_unauth(totp.verify_totp(&ch, &at(&secret, c)).await));
+}
+
+#[tokio::test]
+async fn the_attempt_that_reaches_the_cap_locks_in_the_same_write_even_if_the_caller_dies() {
+    let (r, secret, _) = fresh().await;
+    let totp = sp_jwt_rust::modules::mfa::TotpFactorBroker::new(
+        Arc::new(CountingTotpStore {
+            inner: r.store.clone(),
+            granted: Arc::new(AtomicUsize::new(0)),
+            gate: None,
+            lose_response_of: Some(5),
+        }),
+        r.hasher.clone(),
+        r.challenges.clone(),
+        r.clock.clone(),
+        r.events.clone(),
+        r.cfg.clone(),
+    );
+    let ch = r.challenge_for("1").await;
+    let c = current(&r);
+    let locked_at = r.now();
+    for i in 0..5 {
+        assert!(totp.verify_totp(&ch, &wrong(&secret, c, i)).await.is_err());
+    }
+    // The fifth reservation committed and its caller never saw the outcome.
+    let f = r.factor("1").await;
+    assert_eq!(f.locked_until, Some(locked_at + 15 * 60));
+    assert_eq!(f.failed_attempts, 0);
+    assert!(is_unauth(totp.verify_totp(&ch, &at(&secret, c)).await));
+}
+
+#[tokio::test]
+async fn a_right_code_on_the_attempt_that_reaches_the_cap_succeeds_and_leaves_no_lock() {
+    let (r, secret, codes) = fresh().await;
+    let c = current(&r);
+    let ch = r.challenge_for("1").await;
+    for i in 0..4 {
+        assert!(is_unauth(
+            r.totp.verify_totp(&ch, &wrong(&secret, c, i)).await
+        ));
+    }
+    r.totp.verify_totp(&ch, &at(&secret, c)).await.unwrap();
+    let f = r.factor("1").await;
+    assert_eq!((f.failed_attempts, f.locked_until), (0, None));
+    assert_eq!(r.count_events("TotpLocked"), 0);
+
+    // Same for a recovery code on the fifth attempt.
+    let ch = r.challenge_for("1").await;
+    for i in 10..14 {
+        assert!(is_unauth(
+            r.totp.verify_totp(&ch, &wrong(&secret, c, i)).await
+        ));
+    }
+    r.totp.verify_recovery_code(&ch, &codes[0]).await.unwrap();
+    let f = r.factor("1").await;
+    assert_eq!((f.failed_attempts, f.locked_until), (0, None));
 }
 
 #[tokio::test]
@@ -677,6 +741,7 @@ async fn racing_commits_of_one_step_have_one_winner_when_all_read_the_same_stale
             inner: r.store.clone(),
             granted: Arc::new(AtomicUsize::new(0)),
             gate: Some(Arc::new(tokio::sync::Barrier::new(4))),
+            lose_response_of: None,
         }),
         r.hasher.clone(),
         r.challenges.clone(),

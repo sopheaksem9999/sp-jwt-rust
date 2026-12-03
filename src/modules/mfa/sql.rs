@@ -180,17 +180,25 @@ impl TotpSql {
                 ph(3),
                 ph(4)
             ),
+            // `locked_until` is assigned before `failed_attempts`: MySQL evaluates SET left to
+            // right on the updated row, and both CASEs must see the counter as it was.
             reserve_attempt: format!(
-                "UPDATE {FACTORS} SET failed_attempts = failed_attempts + 1, updated_at = {} \
+                "UPDATE {FACTORS} SET \
+                 locked_until = CASE WHEN failed_attempts + 1 >= {} THEN {} ELSE locked_until END, \
+                 failed_attempts = CASE WHEN failed_attempts + 1 >= {} THEN 0 ELSE failed_attempts + 1 END, \
+                 updated_at = {} \
                  WHERE id = {} AND failed_attempts < {} \
                  AND (locked_until IS NULL OR locked_until <= {})",
                 ph(1),
                 ph(2),
                 ph(3),
-                ph(4)
+                ph(4),
+                ph(5),
+                ph(6),
+                ph(7)
             ),
             accept_step: format!(
-                "UPDATE {FACTORS} SET last_used_step = {}, failed_attempts = 0, locked_until = NULL \
+                "UPDATE {FACTORS} SET last_used_step = {}, failed_attempts = 0 \
                  WHERE id = {} AND (last_used_step IS NULL OR last_used_step < {})",
                 ph(1),
                 ph(2),
@@ -712,19 +720,25 @@ impl TotpStore for SqlTotpStore {
         id: Uuid,
         now: i64,
         max_attempts: u16,
+        lockout_secs: i64,
     ) -> BoxFuture<'a, SpJwtResult<TotpReservation>> {
         Box::pin(async move {
             let (conn, d) = connect(self.connection.as_deref())?;
             let at = ts(now)?;
+            let until = now.saturating_add(lockout_secs);
+            let until_at = ts(until)?;
             let reserve = TotpSql::render(d).reserve_attempt;
             let read = format!(
-                "SELECT failed_attempts FROM {FACTORS} WHERE id = {}",
+                "SELECT failed_attempts, locked_until FROM {FACTORS} WHERE id = {}",
                 d.ph(1)
             );
             let (reserve, read) = (&reserve, &read);
             conn.transaction_with_attempts(ATTEMPTS, async |tx| {
                 let changed = tx
                     .query(sql(reserve.clone()))
+                    .bind(small(max_attempts))
+                    .bind(until_at)
+                    .bind(small(max_attempts))
                     .bind(at)
                     .bind(id)
                     .bind(small(max_attempts))
@@ -740,6 +754,13 @@ impl TotpStore for SqlTotpStore {
                     .select_one()
                     .await?
                     .ok_or_else(query_error)?;
+                // The row is locked by our own write until the transaction ends, so what it
+                // holds is what this attempt did: a lock at exactly our deadline means this
+                // attempt was the one that reached the cap (a lock that was already in force
+                // would have failed the `WHERE` above).
+                if read_ts(&row, "locked_until")? == Some(until) {
+                    return Ok(TotpReservation::Exhausted { until });
+                }
                 Ok(TotpReservation::Reserved {
                     count: small_from(&row, "failed_attempts")?,
                 })
@@ -749,16 +770,16 @@ impl TotpStore for SqlTotpStore {
         })
     }
 
-    fn lock<'a>(&'a self, id: Uuid, until: i64) -> BoxFuture<'a, SpJwtResult<()>> {
+    fn release_lock<'a>(&'a self, id: Uuid, until: i64) -> BoxFuture<'a, SpJwtResult<()>> {
         Box::pin(async move {
             let (conn, d) = connect(self.connection.as_deref())?;
             conn.query(sql(format!(
-                "UPDATE {FACTORS} SET locked_until = {}, failed_attempts = 0 WHERE id = {}",
+                "UPDATE {FACTORS} SET locked_until = NULL WHERE id = {} AND locked_until = {}",
                 d.ph(1),
                 d.ph(2)
             )))
-            .bind(ts(until)?)
             .bind(id)
+            .bind(ts(until)?)
             .update()
             .await
             .map(|_| ())

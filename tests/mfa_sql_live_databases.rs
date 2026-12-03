@@ -107,8 +107,8 @@ async fn races(app: Application) {
             let step = totp.accept_step(factor, 9).await.unwrap();
             let recovery = totp.consume_recovery_code(code, NOW).await.unwrap();
             let totp_reserved = matches!(
-                totp.reserve_attempt(factor, NOW, 5).await.unwrap(),
-                TotpReservation::Reserved { .. }
+                totp.reserve_attempt(factor, NOW, 5, 900).await.unwrap(),
+                TotpReservation::Reserved { .. } | TotpReservation::Exhausted { .. }
             );
             (reserved, consumed, completed, step, recovery, totp_reserved)
         }));

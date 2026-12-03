@@ -825,34 +825,63 @@ pub async fn totp_store_contract(store: &dyn TotpStore) {
     );
     assert!(!store.confirm_factor(id(99), 1, NOW).await.unwrap());
 
-    // reserve_attempt counts to the cap, then is Locked even without locked_until.
-    for n in 1..=3u16 {
+    // reserve_attempt counts up to the cap; the attempt that reaches it locks in the same write
+    // (counter reset, `locked_until = now + lockout`), and later ones are Locked.
+    for n in 1..=2u16 {
         assert_eq!(
-            store.reserve_attempt(id(2), NOW, 3).await.unwrap(),
+            store.reserve_attempt(id(2), NOW, 3, 900).await.unwrap(),
             TotpReservation::Reserved { count: n }
         );
     }
     assert_eq!(
-        store.reserve_attempt(id(2), NOW, 3).await.unwrap(),
-        TotpReservation::Locked
+        store.reserve_attempt(id(2), NOW, 3, 900).await.unwrap(),
+        TotpReservation::Exhausted { until: NOW + 900 }
     );
-    assert_eq!(
-        store.reserve_attempt(id(99), NOW, 3).await.unwrap(),
-        TotpReservation::Locked
-    );
-    store.lock(id(2), NOW + 900).await.unwrap();
     let f = store.find_factor("user", "1").await.unwrap().unwrap();
     assert_eq!((f.failed_attempts, f.locked_until), (0, Some(NOW + 900)));
     assert_eq!(
-        store.reserve_attempt(id(2), NOW + 899, 3).await.unwrap(),
+        store.reserve_attempt(id(2), NOW, 3, 900).await.unwrap(),
         TotpReservation::Locked
     );
     assert_eq!(
-        store.reserve_attempt(id(2), NOW + 900, 3).await.unwrap(),
+        store.reserve_attempt(id(99), NOW, 3, 900).await.unwrap(),
+        TotpReservation::Locked
+    );
+    assert_eq!(
+        store
+            .reserve_attempt(id(2), NOW + 899, 3, 900)
+            .await
+            .unwrap(),
+        TotpReservation::Locked
+    );
+    // release_lock only gives back a lock with exactly that deadline.
+    store.release_lock(id(2), NOW + 1).await.unwrap();
+    let f = store.find_factor("user", "1").await.unwrap().unwrap();
+    assert_eq!(f.locked_until, Some(NOW + 900), "someone else's lock stays");
+    store.release_lock(id(2), NOW + 900).await.unwrap();
+    assert_eq!(
+        store
+            .find_factor("user", "1")
+            .await
+            .unwrap()
+            .unwrap()
+            .locked_until,
+        None
+    );
+    // At the boundary an expired lock is reservable again.
+    assert_eq!(
+        store.reserve_attempt(id(2), NOW, 1, 900).await.unwrap(),
+        TotpReservation::Exhausted { until: NOW + 900 }
+    );
+    assert_eq!(
+        store
+            .reserve_attempt(id(2), NOW + 900, 3, 900)
+            .await
+            .unwrap(),
         TotpReservation::Reserved { count: 1 },
         "unlocked at the boundary"
     );
-    // accept_step: strictly increasing, resets counters.
+    // accept_step: strictly increasing, resets the counter and leaves `locked_until` alone.
     assert!(
         !store.accept_step(id(2), 55).await.unwrap(),
         "not after last_used_step"
@@ -863,11 +892,15 @@ pub async fn totp_store_contract(store: &dyn TotpStore) {
     let f = store.find_factor("user", "1").await.unwrap().unwrap();
     assert_eq!(
         (f.last_used_step, f.failed_attempts, f.locked_until),
-        (Some(56), 0, None)
+        (Some(56), 0, Some(NOW + 900)),
+        "accept_step must not clear a lock"
     );
     // reset_failures
     assert_eq!(
-        store.reserve_attempt(id(2), NOW, 3).await.unwrap(),
+        store
+            .reserve_attempt(id(2), NOW + 900, 3, 900)
+            .await
+            .unwrap(),
         TotpReservation::Reserved { count: 1 }
     );
     store.reset_failures(id(2)).await.unwrap();

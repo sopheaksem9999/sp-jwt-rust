@@ -6,8 +6,8 @@ use sp_jwt_rust::Dialect;
 use sp_jwt_rust::modules::mfa::{SqlMfaStore, SqlTotpStore};
 
 fn expected(d: Dialect, text: &str) -> String {
-    // `{1}`..`{4}` are the placeholders of the dialect.
-    (1..=4).fold(text.to_owned(), |acc, n| {
+    // `{1}`..`{7}` are the placeholders of the dialect.
+    (1..=7).fold(text.to_owned(), |acc, n| {
         acc.replace(
             &format!("{{{n}}}"),
             &match d {
@@ -37,9 +37,12 @@ fn reserve_attempt_sql_is_a_single_conditional_update_on_all_dialects() {
             SqlTotpStore::render_sql(d).reserve_attempt,
             expected(
                 d,
-                "UPDATE sp_jwt_totp_factors SET failed_attempts = failed_attempts + 1, updated_at = {1} \
-                 WHERE id = {2} AND failed_attempts < {3} \
-                 AND (locked_until IS NULL OR locked_until <= {4})"
+                "UPDATE sp_jwt_totp_factors SET \
+                 locked_until = CASE WHEN failed_attempts + 1 >= {1} THEN {2} ELSE locked_until END, \
+                 failed_attempts = CASE WHEN failed_attempts + 1 >= {3} THEN 0 ELSE failed_attempts + 1 END, \
+                 updated_at = {4} \
+                 WHERE id = {5} AND failed_attempts < {6} \
+                 AND (locked_until IS NULL OR locked_until <= {7})"
             ),
             "{d:?}"
         );
@@ -82,7 +85,7 @@ fn consume_statements_have_is_null_guard() {
             totp.accept_step,
             expected(
                 d,
-                "UPDATE sp_jwt_totp_factors SET last_used_step = {1}, failed_attempts = 0, locked_until = NULL \
+                "UPDATE sp_jwt_totp_factors SET last_used_step = {1}, failed_attempts = 0 \
                  WHERE id = {2} AND (last_used_step IS NULL OR last_used_step < {3})"
             ),
             "{d:?}"

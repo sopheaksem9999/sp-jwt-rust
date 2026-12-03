@@ -62,6 +62,10 @@ pub enum TotpReservation {
     Locked,
     /// An attempt was reserved; `count` is the factor's failure counter including this one.
     Reserved { count: u16 },
+    /// The last allowed attempt was reserved and, in the same write, the factor was locked until
+    /// `until` with the counter reset. The comparison still happens (a right code succeeds and
+    /// then releases that lock with [`TotpStore::release_lock`]).
+    Exhausted { until: i64 },
 }
 
 /// Persistence of TOTP factors and recovery codes. Like [`MfaStore`], every race is decided
@@ -94,20 +98,25 @@ pub trait TotpStore: Send + Sync {
     fn delete_factor<'a>(&'a self, id: Uuid) -> BoxFuture<'a, SpJwtResult<()>>;
 
     /// `failed_attempts + 1` where `failed_attempts < max_attempts` and the factor is not
-    /// locked at `now`, in one conditional write before any comparison.
+    /// locked at `now`, in one conditional write before any comparison. The write that reaches
+    /// `max_attempts` also sets `locked_until = now + lockout_secs` and resets the counter to 0,
+    /// so there is no window in which the cap is reached but the lock is not recorded.
     fn reserve_attempt<'a>(
         &'a self,
         id: Uuid,
         now: i64,
         max_attempts: u16,
+        lockout_secs: i64,
     ) -> BoxFuture<'a, SpJwtResult<TotpReservation>>;
 
-    /// `locked_until = until, failed_attempts = 0`.
-    fn lock<'a>(&'a self, id: Uuid, until: i64) -> BoxFuture<'a, SpJwtResult<()>>;
+    /// `locked_until = NULL` where `locked_until = until`: gives back the lock taken by the
+    /// caller's own [`TotpReservation::Exhausted`] when its code turned out right. A lock set by
+    /// anyone else is left alone.
+    fn release_lock<'a>(&'a self, id: Uuid, until: i64) -> BoxFuture<'a, SpJwtResult<()>>;
 
     /// `last_used_step = step` where `last_used_step IS NULL OR last_used_step < step`, and
-    /// resets `failed_attempts` / `locked_until`; `true` iff one row changed (so a replayed or
-    /// raced step loses).
+    /// resets `failed_attempts` (never `locked_until`); `true` iff one row changed (so a
+    /// replayed or raced step loses).
     fn accept_step<'a>(&'a self, id: Uuid, step: i64) -> BoxFuture<'a, SpJwtResult<bool>>;
 
     /// `failed_attempts = 0` (after a recovery code succeeded).

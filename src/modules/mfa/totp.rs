@@ -408,12 +408,18 @@ impl TotpFactorBroker {
             return Err(SpJwtError::Unauthenticated);
         }
         let now = self.clock.now_unix();
-        let count = match self.store.reserve_attempt(factor.id, now, max).await? {
+        // `Some(until)` when this very attempt reached the cap and locked the factor.
+        let locked_by_us = match self
+            .store
+            .reserve_attempt(factor.id, now, max, lockout)
+            .await?
+        {
             TotpReservation::Locked => {
                 self.dummy_work();
                 return Err(SpJwtError::Unauthenticated);
             }
-            TotpReservation::Reserved { count } => count,
+            TotpReservation::Reserved { .. } => None,
+            TotpReservation::Exhausted { until } => Some(until),
         };
         if let Some(candidate) = totp_code {
             let secret = self.cipher()?.decrypt(&factor.secret_encrypted)?;
@@ -428,6 +434,7 @@ impl TotpFactorBroker {
                 None => false,
             };
             if accepted {
+                self.release(factor, locked_by_us).await;
                 return Ok(());
             }
         }
@@ -447,6 +454,7 @@ impl TotpFactorBroker {
                 && self.store.consume_recovery_code(id, now).await?
             {
                 self.store.reset_failures(factor.id).await?;
+                self.release(factor, locked_by_us).await;
                 self.event_for(factor, |factor_id, subject_type, subject_id| {
                     SpJwtEvent::TotpRecoveryCodeUsed {
                         factor_id,
@@ -457,7 +465,7 @@ impl TotpFactorBroker {
                 return Ok(());
             }
         }
-        self.record_failure(factor, count, max, now, lockout).await
+        self.record_failure(factor, locked_by_us.is_some()).await
     }
 
     async fn confirmed_factor_of(
@@ -552,16 +560,9 @@ impl TotpFactorBroker {
         self.replace_recovery_codes(&factor).await
     }
 
-    /// The failure tail shared by every code kind: events, and the lock at the cap. Always
-    /// returns `Unauthenticated` unless locking itself failed.
-    pub(super) async fn record_failure(
-        &self,
-        factor: &TotpFactorRecord,
-        count: u16,
-        max: u16,
-        now: i64,
-        lockout: i64,
-    ) -> SpJwtResult<()> {
+    /// The failure tail shared by every code kind: events (`locked` when this attempt's
+    /// reservation also locked the factor). Always `Unauthenticated`.
+    async fn record_failure(&self, factor: &TotpFactorRecord, locked: bool) -> SpJwtResult<()> {
         self.event_for(factor, |factor_id, subject_type, subject_id| {
             SpJwtEvent::TotpCodeFailed {
                 factor_id,
@@ -569,12 +570,7 @@ impl TotpFactorBroker {
                 subject_id,
             }
         });
-        if count >= max {
-            let until = now.saturating_add(lockout);
-            // One retry: a factor left at the cap without `locked_until` stays refused.
-            if self.store.lock(factor.id, until).await.is_err() {
-                self.store.lock(factor.id, until).await?;
-            }
+        if locked {
             self.event_for(factor, |factor_id, subject_type, subject_id| {
                 SpJwtEvent::TotpLocked {
                     factor_id,
@@ -584,6 +580,15 @@ impl TotpFactorBroker {
             });
         }
         Err(SpJwtError::Unauthenticated)
+    }
+
+    /// A right code on the attempt that reached the cap gives back the lock that attempt took.
+    /// Best effort: the proof is already spent, and a failed release only leaves the factor
+    /// locked (the safe side) until the lock expires.
+    async fn release(&self, factor: &TotpFactorRecord, locked_by_us: Option<i64>) {
+        if let Some(until) = locked_by_us {
+            let _ = self.store.release_lock(factor.id, until).await;
+        }
     }
 }
 

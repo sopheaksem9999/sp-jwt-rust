@@ -363,19 +363,28 @@ async fn reserve_attempt_is_atomic_across_fifty_tasks_exactly_max_succeed(app: A
         let (totp, barrier) = (totp.clone(), barrier.clone());
         handles.push(laravel::task::spawn(async move {
             barrier.wait().await;
-            totp.reserve_attempt(Uuid::from_u128(1), NOW, 5)
+            totp.reserve_attempt(Uuid::from_u128(1), NOW, 5, 900)
                 .await
                 .unwrap()
         }));
     }
     let mut counts = Vec::new();
+    let mut exhausted = 0;
     for h in handles {
-        if let sp_jwt_rust::modules::mfa::TotpReservation::Reserved { count } = h.await.unwrap() {
-            counts.push(count);
+        match h.await.unwrap() {
+            sp_jwt_rust::modules::mfa::TotpReservation::Reserved { count } => counts.push(count),
+            sp_jwt_rust::modules::mfa::TotpReservation::Exhausted { .. } => exhausted += 1,
+            sp_jwt_rust::modules::mfa::TotpReservation::Locked => {}
         }
     }
     counts.sort_unstable();
-    assert_eq!(counts, [1, 2, 3, 4, 5]);
+    assert_eq!(counts, [1, 2, 3, 4]);
+    assert_eq!(
+        exhausted, 1,
+        "exactly one attempt reaches the cap and locks"
+    );
+    let f = totp.find_factor("user", "1").await.unwrap().unwrap();
+    assert_eq!((f.failed_attempts, f.locked_until), (0, Some(NOW + 900)));
 }
 
 #[laravel::test(app = create)]
