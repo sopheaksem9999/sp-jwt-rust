@@ -138,3 +138,11 @@ required-features = ["first-factor-otp"]
 [[test]]
 name = "ffotp_broker"
 required-features = ["first-factor-otp"]
+
+[[test]]
+name = "ffotp_verify"
+required-features = ["first-factor-otp"]
+
+[[test]]
+name = "ffotp_resolver"
+required-features = ["first-factor-otp"]

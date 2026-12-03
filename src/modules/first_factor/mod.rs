@@ -2,6 +2,7 @@
 //! multi-bucket rate policy, fail-closed test mode and a host-owned user resolver.
 
 mod broker;
+mod default_resolver;
 mod memory;
 mod policy;
 mod records;
@@ -10,6 +11,7 @@ mod store;
 mod testmode;
 
 pub use broker::{FirstFactorOtpBroker, FirstFactorParts};
+pub use default_resolver::{DefaultFirstFactorUserResolver, RowSubject};
 pub use memory::MemoryFirstFactorOtpStore;
 pub use policy::FirstFactorOtpRatePolicy;
 pub use records::FirstFactorOtpRecord;

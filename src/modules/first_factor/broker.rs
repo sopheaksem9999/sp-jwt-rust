@@ -4,10 +4,11 @@ use uuid::Uuid;
 
 use super::{
     FirstFactorOtpRatePolicy, FirstFactorOtpRecord, FirstFactorOtpStore, FirstFactorUserResolver,
-    TestModePolicy,
+    FirstFactorVerification, TestModePolicy,
 };
 use crate::clock::Clock;
 use crate::config::SpFirstFactorOtpConfig;
+use crate::contracts::TokenContext;
 use crate::error::{SpJwtError, SpJwtResult};
 use crate::events::{EventSink, SpJwtEvent};
 use crate::modules::otp::{OtpDestination, OtpDispatch, OtpSenders, OtpSent, generate_code};
@@ -18,6 +19,8 @@ use crate::token::TokenService;
 /// column and request limits of the PHP routes.
 const MAX_LABEL_CHARS: usize = 50;
 const MAX_DESTINATION_CHARS: usize = 255;
+/// The longest `code` the verify route accepts (`max:10` in PHP).
+const MAX_CODE_BYTES: usize = 10;
 
 /// Everything the broker is built from.
 pub struct FirstFactorParts {
@@ -41,19 +44,16 @@ pub struct FirstFactorParts {
 /// the earlier code **after** the new one was delivered, inherits its attempt count and is
 /// refused for a locked destination until the locked code expires.
 pub struct FirstFactorOtpBroker {
-    pub(super) store: Arc<dyn FirstFactorOtpStore>,
-    pub(super) policy: Arc<FirstFactorOtpRatePolicy>,
-    pub(super) hasher: Arc<SecretHasher>,
+    store: Arc<dyn FirstFactorOtpStore>,
+    policy: Arc<FirstFactorOtpRatePolicy>,
+    hasher: Arc<SecretHasher>,
     senders: OtpSenders,
     testmode: TestModePolicy,
-    // Read by `verify` (SPAPI-43 Task 4).
-    #[allow(dead_code)]
-    pub(super) resolver: Arc<dyn FirstFactorUserResolver>,
-    #[allow(dead_code)]
-    pub(super) tokens: Arc<TokenService>,
-    pub(super) clock: Arc<dyn Clock>,
-    pub(super) events: Arc<dyn EventSink>,
-    pub(super) cfg: SpFirstFactorOtpConfig,
+    resolver: Arc<dyn FirstFactorUserResolver>,
+    tokens: Arc<TokenService>,
+    clock: Arc<dyn Clock>,
+    events: Arc<dyn EventSink>,
+    cfg: SpFirstFactorOtpConfig,
 }
 
 impl std::fmt::Debug for FirstFactorOtpBroker {
@@ -193,6 +193,119 @@ impl FirstFactorOtpBroker {
         };
         self.issue(dest, &row.purpose, row.requested_type.as_deref(), ip, true)
             .await
+    }
+
+    /// Checks `code` against the code `otp_id` and signs the user in.
+    ///
+    /// Every failure that is about the code (unknown or malformed id, malformed or wrong code,
+    /// expired, locked, used, a resolver that yields no user) is one `Unauthenticated`; unknown
+    /// ids and malformed input cost the same hashing as a real check. A destination that does
+    /// not belong to the code is `InvalidInput` (`challenge_destination`) and spends no
+    /// attempt. Order: per-IP limit, attempt reservation, constant-time comparison, single-use
+    /// consumption, then the user is resolved or created and the tokens are issued.
+    ///
+    /// Without a `dest` the resolver receives the code's channel and masked destination and an
+    /// empty address (the address is stored only as a hash), as in the PHP package; a host
+    /// that signs users in by address must send `destination` and `channel` with `verify`.
+    pub async fn verify(
+        &self,
+        otp_id: &str,
+        code: &str,
+        dest: Option<OtpDestination>,
+        ip: Option<&str>,
+    ) -> SpJwtResult<FirstFactorVerification> {
+        self.policy.hit_verify(ip).await?;
+        let fail = || {
+            // Comparable work whichever check refused the request.
+            self.hasher.dummy_verify();
+            SpJwtError::Unauthenticated
+        };
+        if code.is_empty()
+            || code.len() > MAX_CODE_BYTES
+            || !code.bytes().all(|b| b.is_ascii_digit())
+        {
+            return Err(fail());
+        }
+        let Some(id) = parse_otp_id(otp_id) else {
+            return Err(fail());
+        };
+        let Some(row) = self.store.find(id).await? else {
+            return Err(fail());
+        };
+        if let Some(dest) = &dest
+            && !(self.hasher.verify(
+                &dest.normalized,
+                &row.destination_hash,
+                Some(&row.hash_key_id),
+            ) && row.channel == dest.channel)
+        {
+            return Err(invalid("challenge_destination"));
+        }
+
+        let now = self.clock.now_unix();
+        let Some(count) = self.store.reserve_attempt(id, now).await? else {
+            if row.verified_at.is_none() {
+                if row.expires_at <= now {
+                    self.events
+                        .dispatch(SpJwtEvent::FirstFactorOtpExpired { otp_id: id });
+                } else if row.attempts >= row.max_attempts {
+                    self.events
+                        .dispatch(SpJwtEvent::FirstFactorOtpLocked { otp_id: id });
+                }
+            }
+            return Err(fail());
+        };
+        if !self
+            .hasher
+            .verify(code, &row.code_hash, Some(&row.hash_key_id))
+        {
+            self.events
+                .dispatch(SpJwtEvent::FirstFactorOtpFailed { otp_id: id });
+            if count >= row.max_attempts {
+                self.events
+                    .dispatch(SpJwtEvent::FirstFactorOtpLocked { otp_id: id });
+            }
+            return Err(SpJwtError::Unauthenticated);
+        }
+        if !self.store.consume(id, now).await? {
+            return Err(SpJwtError::Unauthenticated);
+        }
+        self.events
+            .dispatch(SpJwtEvent::FirstFactorOtpVerified { otp_id: id });
+
+        let dest = dest.unwrap_or_else(|| OtpDestination {
+            channel: row.channel.clone(),
+            normalized: String::new(),
+            masked: row.destination_masked.clone(),
+            locale: None,
+        });
+        let resolver_error =
+            |_: SpJwtError| SpJwtError::Store("first-factor user resolver failed".into());
+        let subject = match self
+            .resolver
+            .resolve(&dest, &row.purpose)
+            .await
+            .map_err(resolver_error)?
+        {
+            Some(subject) => subject,
+            None => self
+                .resolver
+                .create(&dest, &row.purpose, row.requested_type.as_deref())
+                .await
+                .map_err(resolver_error)?
+                .ok_or(SpJwtError::Unauthenticated)?,
+        };
+        self.resolver
+            .mark_destination_verified(subject.as_ref(), &row.channel)
+            .await
+            .map_err(resolver_error)?;
+
+        let context = TokenContext::new()?.with_scopes(self.cfg.default_scopes.clone());
+        let pair = self
+            .tokens
+            .issue_token_pair(subject.as_ref(), context)
+            .await?;
+        Ok(FirstFactorVerification { subject, pair })
     }
 
     async fn issue(
