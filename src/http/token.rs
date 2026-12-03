@@ -274,7 +274,7 @@ impl TokenEndpoints {
     }
 }
 
-fn is_json(request: &Request) -> bool {
+pub(crate) fn is_json(request: &Request) -> bool {
     let kind = request
         .header("content-type")
         .and_then(|v| v.split(';').next())

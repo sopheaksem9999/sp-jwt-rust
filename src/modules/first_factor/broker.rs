@@ -2,9 +2,10 @@ use std::sync::Arc;
 
 use uuid::Uuid;
 
+use super::resolver::DefaultUserSerializer;
 use super::{
     FirstFactorOtpRatePolicy, FirstFactorOtpRecord, FirstFactorOtpStore, FirstFactorUserResolver,
-    FirstFactorVerification, TestModePolicy,
+    FirstFactorUserSerializer, FirstFactorVerification, TestModePolicy,
 };
 use crate::clock::Clock;
 use crate::config::SpFirstFactorOtpConfig;
@@ -51,6 +52,7 @@ pub struct FirstFactorOtpBroker {
     testmode: TestModePolicy,
     resolver: Arc<dyn FirstFactorUserResolver>,
     tokens: Arc<TokenService>,
+    serializer: Arc<dyn FirstFactorUserSerializer>,
     clock: Arc<dyn Clock>,
     events: Arc<dyn EventSink>,
     cfg: SpFirstFactorOtpConfig,
@@ -89,10 +91,23 @@ impl FirstFactorOtpBroker {
             testmode: parts.testmode,
             resolver: parts.resolver,
             tokens: parts.tokens,
+            serializer: Arc::new(DefaultUserSerializer),
             clock: parts.clock,
             events: parts.events,
             cfg: parts.cfg,
         }
+    }
+
+    /// Replaces the serializer of the `user` member of a non-raw `verify` response.
+    #[must_use]
+    pub fn with_serializer(mut self, serializer: Arc<dyn FirstFactorUserSerializer>) -> Self {
+        self.serializer = serializer;
+        self
+    }
+
+    /// The `user` member of a non-raw `verify` response.
+    pub fn serialize_user(&self, subject: &dyn crate::contracts::JwtSubject) -> serde_json::Value {
+        self.serializer.serialize(subject)
     }
 
     /// `InvalidInput` naming the field: an unusable destination, or a purpose or requested type
