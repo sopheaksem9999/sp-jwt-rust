@@ -69,3 +69,53 @@ impl fmt::Debug for MfaOtpRecord {
             .finish_non_exhaustive()
     }
 }
+
+/// `sp_jwt_totp_factors`. `secret_encrypted` is the cipher payload; `Debug` redacts it.
+#[derive(Clone, PartialEq, Eq)]
+pub struct TotpFactorRecord {
+    pub id: Uuid,
+    pub user_type: String,
+    pub user_id: String,
+    pub secret_encrypted: String,
+    pub confirmed_at: Option<i64>,
+    pub last_used_step: Option<i64>,
+    pub failed_attempts: u16,
+    pub locked_until: Option<i64>,
+    pub created_at: i64,
+}
+
+impl fmt::Debug for TotpFactorRecord {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TotpFactorRecord")
+            .field("id", &self.id)
+            .field("user_type", &self.user_type)
+            .field("user_id", &self.user_id)
+            .field("secret_encrypted", &"[redacted]")
+            .field("confirmed_at", &self.confirmed_at)
+            .field("last_used_step", &self.last_used_step)
+            .field("failed_attempts", &self.failed_attempts)
+            .field("locked_until", &self.locked_until)
+            .finish_non_exhaustive()
+    }
+}
+
+/// `sp_jwt_totp_recovery_codes`: a hash only.
+#[derive(Clone, PartialEq, Eq)]
+pub struct TotpRecoveryRecord {
+    pub id: Uuid,
+    pub factor_id: Uuid,
+    pub code_hash: String,
+    pub hash_key_id: Option<String>,
+    pub used_at: Option<i64>,
+}
+
+impl fmt::Debug for TotpRecoveryRecord {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TotpRecoveryRecord")
+            .field("id", &self.id)
+            .field("factor_id", &self.factor_id)
+            .field("code_hash", &"[redacted]")
+            .field("used_at", &self.used_at)
+            .finish()
+    }
+}

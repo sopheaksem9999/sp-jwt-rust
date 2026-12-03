@@ -585,3 +585,332 @@ pub async fn mfa_store_contract(store: &dyn MfaStore) {
     assert_eq!(store.find_otp(Uuid::from_u128(21)).await.unwrap(), None);
     store.delete_otp(Uuid::from_u128(21)).await.unwrap();
 }
+
+// ---------------------------------------------------------------------------------------------
+// TOTP rig
+// ---------------------------------------------------------------------------------------------
+
+use base64::Engine as _;
+use hmac::{Hmac, Mac};
+use sp_jwt_rust::modules::mfa::{
+    MemoryTotpStore, TotpFactorBroker, TotpFactorRecord, TotpRecoveryRecord, TotpReservation,
+    TotpSecretCipher, TotpStore,
+};
+use sp_jwt_rust::{Secret, SpMfaTotpConfig};
+
+pub const PERIOD: i64 = 30;
+/// A step boundary: `NOW` is a multiple of 30.
+pub const T0: i64 = NOW;
+
+pub fn totp_key() -> Secret {
+    Secret::new(format!(
+        "base64:{}",
+        base64::engine::general_purpose::STANDARD.encode(b"totp-test-key-0123456789abcdef!!")
+    ))
+}
+
+fn base32_decode(text: &str) -> Vec<u8> {
+    const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+    let (mut bits, mut acc, mut out) = (0u32, 0u32, Vec::new());
+    for c in text.bytes() {
+        let v = ALPHABET.iter().position(|a| *a == c).expect("base32") as u32;
+        acc = (acc << 5) | v;
+        bits += 5;
+        if bits >= 8 {
+            bits -= 8;
+            out.push(((acc >> bits) & 0xff) as u8);
+        }
+    }
+    out
+}
+
+/// Independent RFC 6238 oracle (HMAC-SHA1 from the `hmac` + `sha1` crates, not `totp-rs`).
+pub fn code_at_step(secret_b32: &str, step: i64, digits: u32) -> String {
+    let mut mac = Hmac::<sha1::Sha1>::new_from_slice(&base32_decode(secret_b32)).unwrap();
+    mac.update(&(step as u64).to_be_bytes());
+    let h = mac.finalize().into_bytes();
+    let o = (h[19] & 0x0f) as usize;
+    let bin = (u32::from(h[o] & 0x7f) << 24)
+        | (u32::from(h[o + 1]) << 16)
+        | (u32::from(h[o + 2]) << 8)
+        | u32::from(h[o + 3]);
+    format!(
+        "{:0width$}",
+        bin % 10u32.pow(digits),
+        width = digits as usize
+    )
+}
+
+pub fn code_at(secret_b32: &str, time: i64) -> String {
+    code_at_step(secret_b32, time / PERIOD, 6)
+}
+
+pub struct TotpRig {
+    pub totp: Arc<TotpFactorBroker>,
+    pub challenges: Arc<MfaChallengeBroker>,
+    pub store: Arc<MemoryTotpStore>,
+    pub mfa_store: Arc<MemoryMfaStore>,
+    pub clock: Arc<FixedClock>,
+    pub events: Arc<RecordingEventSink>,
+    pub hasher: Arc<SecretHasher>,
+    pub cipher: TotpSecretCipher,
+    pub cfg: SpMfaTotpConfig,
+}
+
+pub fn totp_rig() -> TotpRig {
+    totp_rig_with(|_| {})
+}
+
+pub fn totp_rig_with(tweak: impl FnOnce(&mut SpJwtConfig)) -> TotpRig {
+    let mut cfg = SpJwtConfig::default();
+    cfg.mfa.totp.enabled = true;
+    cfg.mfa.totp.encryption_key = Some(totp_key());
+    cfg.mfa.totp.issuer = "Acme Co".into();
+    tweak(&mut cfg);
+    let store = Arc::new(MemoryTotpStore::default());
+    let mfa_store = Arc::new(MemoryMfaStore::default());
+    let clock = Arc::new(FixedClock::new(T0));
+    let events = Arc::new(RecordingEventSink::new());
+    let hasher = hasher();
+    let challenges = Arc::new(
+        MfaChallengeBroker::new(
+            mfa_store.clone(),
+            clock.clone(),
+            events.clone(),
+            cfg.mfa.clone(),
+        )
+        .with_totp_lookup(Arc::new(sp_jwt_rust::modules::mfa::TotpStoreLookup::new(
+            store.clone(),
+        ))),
+    );
+    let totp = Arc::new(TotpFactorBroker::new(
+        store.clone(),
+        hasher.clone(),
+        challenges.clone(),
+        clock.clone(),
+        events.clone(),
+        cfg.mfa.totp.clone(),
+    ));
+    TotpRig {
+        totp,
+        challenges,
+        store,
+        mfa_store,
+        clock,
+        events,
+        hasher,
+        cipher: TotpSecretCipher::new(&totp_key()).unwrap(),
+        cfg: cfg.mfa.totp,
+    }
+}
+
+impl TotpRig {
+    pub fn names(&self) -> Vec<&'static str> {
+        self.events.events().iter().map(SpJwtEvent::name).collect()
+    }
+
+    pub fn count_events(&self, name: &str) -> usize {
+        self.names().iter().filter(|n| **n == name).count()
+    }
+
+    pub fn now(&self) -> i64 {
+        sp_jwt_rust::Clock::now_unix(&*self.clock)
+    }
+
+    /// Enrols and confirms user `id`; returns (secret, recovery codes).
+    pub async fn confirmed(&self, id: &str) -> (String, Vec<String>) {
+        let user = TestSubject::new(id);
+        let e = self.totp.enrol(&user, "ann@example.com").await.unwrap();
+        let secret = e.secret.expose().to_owned();
+        let codes = self
+            .totp
+            .confirm(&user, &code_at(&secret, self.now()))
+            .await
+            .unwrap()
+            .iter()
+            .map(|c| c.expose().to_owned())
+            .collect();
+        (secret, codes)
+    }
+
+    pub async fn factor(&self, id: &str) -> TotpFactorRecord {
+        self.store.find_factor("user", id).await.unwrap().unwrap()
+    }
+
+    pub async fn challenge_for(&self, id: &str) -> String {
+        self.challenges
+            .create(&TestSubject::new(id), TokenContext::new().unwrap())
+            .await
+            .unwrap()
+            .id
+            .to_string()
+    }
+}
+
+fn factor_row(id: u128, user: &str, confirmed: bool) -> TotpFactorRecord {
+    TotpFactorRecord {
+        id: Uuid::from_u128(id),
+        user_type: "user".into(),
+        user_id: user.into(),
+        secret_encrypted: "enc".into(),
+        confirmed_at: confirmed.then_some(NOW),
+        last_used_step: None,
+        failed_attempts: 0,
+        locked_until: None,
+        created_at: NOW,
+    }
+}
+
+fn recovery_row(id: u128, factor: u128) -> TotpRecoveryRecord {
+    TotpRecoveryRecord {
+        id: Uuid::from_u128(id),
+        factor_id: Uuid::from_u128(factor),
+        code_hash: "h".repeat(64),
+        hash_key_id: Some("default".into()),
+        used_at: None,
+    }
+}
+
+/// The behaviour every `TotpStore` must have (memory and SQL).
+pub async fn totp_store_contract(store: &dyn TotpStore) {
+    let id = |n: u128| Uuid::from_u128(n);
+    assert_eq!(store.find_factor("user", "1").await.unwrap(), None);
+    assert!(
+        store
+            .replace_unconfirmed_factor(factor_row(1, "1", false))
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        store.find_factor("user", "1").await.unwrap(),
+        Some(factor_row(1, "1", false))
+    );
+    // Replacing an unconfirmed factor deletes the old row.
+    assert!(
+        store
+            .replace_unconfirmed_factor(factor_row(2, "1", false))
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        store.find_factor("user", "1").await.unwrap().unwrap().id,
+        id(2)
+    );
+    // Other user / other type are separate.
+    assert!(
+        store
+            .replace_unconfirmed_factor(factor_row(3, "2", false))
+            .await
+            .unwrap()
+    );
+    assert_eq!(store.find_factor("admin", "1").await.unwrap(), None);
+    // Confirm once.
+    assert!(store.confirm_factor(id(2), 55, NOW + 5).await.unwrap());
+    assert!(!store.confirm_factor(id(2), 56, NOW + 6).await.unwrap());
+    let f = store.find_factor("user", "1").await.unwrap().unwrap();
+    assert_eq!(
+        (f.confirmed_at, f.last_used_step, f.failed_attempts),
+        (Some(NOW + 5), Some(55), 0)
+    );
+    // A confirmed factor is never replaced.
+    assert!(
+        !store
+            .replace_unconfirmed_factor(factor_row(4, "1", false))
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        store.find_factor("user", "1").await.unwrap().unwrap().id,
+        id(2)
+    );
+    assert!(!store.confirm_factor(id(99), 1, NOW).await.unwrap());
+
+    // reserve_attempt counts to the cap, then is Locked even without locked_until.
+    for n in 1..=3u16 {
+        assert_eq!(
+            store.reserve_attempt(id(2), NOW, 3).await.unwrap(),
+            TotpReservation::Reserved { count: n }
+        );
+    }
+    assert_eq!(
+        store.reserve_attempt(id(2), NOW, 3).await.unwrap(),
+        TotpReservation::Locked
+    );
+    assert_eq!(
+        store.reserve_attempt(id(99), NOW, 3).await.unwrap(),
+        TotpReservation::Locked
+    );
+    store.lock(id(2), NOW + 900).await.unwrap();
+    let f = store.find_factor("user", "1").await.unwrap().unwrap();
+    assert_eq!((f.failed_attempts, f.locked_until), (0, Some(NOW + 900)));
+    assert_eq!(
+        store.reserve_attempt(id(2), NOW + 899, 3).await.unwrap(),
+        TotpReservation::Locked
+    );
+    assert_eq!(
+        store.reserve_attempt(id(2), NOW + 900, 3).await.unwrap(),
+        TotpReservation::Reserved { count: 1 },
+        "unlocked at the boundary"
+    );
+    // accept_step: strictly increasing, resets counters.
+    assert!(
+        !store.accept_step(id(2), 55).await.unwrap(),
+        "not after last_used_step"
+    );
+    assert!(!store.accept_step(id(2), 54).await.unwrap());
+    assert!(store.accept_step(id(2), 56).await.unwrap());
+    assert!(!store.accept_step(id(2), 56).await.unwrap(), "replay");
+    let f = store.find_factor("user", "1").await.unwrap().unwrap();
+    assert_eq!(
+        (f.last_used_step, f.failed_attempts, f.locked_until),
+        (Some(56), 0, None)
+    );
+    // reset_failures
+    assert_eq!(
+        store.reserve_attempt(id(2), NOW, 3).await.unwrap(),
+        TotpReservation::Reserved { count: 1 }
+    );
+    store.reset_failures(id(2)).await.unwrap();
+    assert_eq!(
+        store
+            .find_factor("user", "1")
+            .await
+            .unwrap()
+            .unwrap()
+            .failed_attempts,
+        0
+    );
+
+    // Recovery codes.
+    store
+        .replace_recovery_codes(id(2), vec![recovery_row(10, 2), recovery_row(11, 2)])
+        .await
+        .unwrap();
+    store
+        .replace_recovery_codes(id(3), vec![recovery_row(12, 3)])
+        .await
+        .unwrap();
+    assert_eq!(store.open_recovery_codes(id(2)).await.unwrap().len(), 2);
+    assert!(store.consume_recovery_code(id(10), NOW).await.unwrap());
+    assert!(
+        !store.consume_recovery_code(id(10), NOW).await.unwrap(),
+        "single use"
+    );
+    assert!(!store.consume_recovery_code(id(98), NOW).await.unwrap());
+    assert_eq!(store.open_recovery_codes(id(2)).await.unwrap().len(), 1);
+    store
+        .replace_recovery_codes(id(2), vec![recovery_row(13, 2)])
+        .await
+        .unwrap();
+    assert_eq!(
+        store.open_recovery_codes(id(2)).await.unwrap()[0].id,
+        id(13)
+    );
+    // delete removes the factor and its recovery codes, and only those.
+    store.delete_factor(id(2)).await.unwrap();
+    assert_eq!(store.find_factor("user", "1").await.unwrap(), None);
+    assert!(store.open_recovery_codes(id(2)).await.unwrap().is_empty());
+    assert!(!store.consume_recovery_code(id(13), NOW).await.unwrap());
+    assert_eq!(store.open_recovery_codes(id(3)).await.unwrap().len(), 1);
+    store.delete_factor(id(2)).await.unwrap();
+}

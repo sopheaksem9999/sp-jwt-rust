@@ -2,13 +2,20 @@
 //! codes. The package ships brokers only; the host owns the routes (as in the PHP package).
 
 mod challenge;
+mod cipher;
 mod memory;
+mod memory_totp;
 mod otp;
 mod records;
+mod recovery;
 mod store;
+mod totp;
 
 pub use challenge::{ConfirmedFactorLookup, MfaChallenge, MfaChallengeBroker};
+pub use cipher::TotpSecretCipher;
 pub use memory::MemoryMfaStore;
+pub use memory_totp::MemoryTotpStore;
 pub use otp::OtpChallengeBroker;
-pub use records::{MfaChallengeRecord, MfaOtpRecord};
-pub use store::MfaStore;
+pub use records::{MfaChallengeRecord, MfaOtpRecord, TotpFactorRecord, TotpRecoveryRecord};
+pub use store::{MfaStore, TotpReservation, TotpStore};
+pub use totp::{TotpEnrolment, TotpFactorBroker, TotpStoreLookup};
