@@ -1,0 +1,13 @@
+//! Signing keys: the algorithm allow-list, key states, the repository that resolves keys by
+//! `kid`, and (feature `jwks`) the JWKS formatter. Private key material never leaves this
+//! module except through `token::JwtCodec::sign`.
+
+mod algorithm;
+mod key;
+mod repository;
+
+pub use algorithm::{KeyFamily, SpAlgorithm};
+pub use key::MIN_RSA_BITS;
+pub(crate) use key::valid_kid;
+pub use key::{KeyState, SigningKey};
+pub use repository::{ConfigSigningKeyRepository, SigningKeyRepository, key_issues};

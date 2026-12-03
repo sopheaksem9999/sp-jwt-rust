@@ -9,6 +9,7 @@ pub mod error;
 pub mod guards;
 pub mod provider;
 pub mod secret;
+pub mod signing;
 pub mod store;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
@@ -34,6 +35,10 @@ pub use error::{BoxFuture, SpJwtError, SpJwtResult};
 pub use guards::{AccessTokenAuthenticator, JwtGuard, bearer_token, jwt_request_guard};
 pub use provider::{SpJwtRegistry, SpJwtRustServiceProvider, SpJwtServices};
 pub use secret::Secret;
+pub use signing::{
+    ConfigSigningKeyRepository, KeyState, SigningKey, SigningKeyRepository, SpAlgorithm,
+};
+
 pub use store::{
     AccessTokenRecord, IssuedRows, MemoryTokenStore, RefreshTokenRecord, RotateOutcome, TokenStore,
 };

@@ -58,6 +58,12 @@ hmac = "0.12"
 sha2 = "0.10"
 subtle = "2"
 rand = "0.8"
+# Key parsing, JWK derivation and key generation (the same RustCrypto crates `jsonwebtoken`'s
+# `rust_crypto` backend already uses).
+rsa = { version = "0.9", features = ["pem", "sha2"] }
+p256 = { version = "0.13", features = ["pem", "ecdsa"] }
+p384 = { version = "0.13", features = ["pem", "ecdsa"] }
+ed25519-dalek = { version = "2", features = ["pkcs8", "pem", "rand_core"] }
 # Optional, gated by the features that use them.
 totp-rs = { version = "5", optional = true }
 aes-gcm = { version = "0.10", optional = true }
