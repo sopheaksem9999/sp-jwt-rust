@@ -5,6 +5,10 @@
 mod contract;
 #[cfg(feature = "mfa")]
 mod contract_mfa;
+#[cfg(feature = "first-factor-otp")]
+mod contract_otp;
+#[cfg(feature = "first-factor-otp")]
+pub use contract_otp::{CONTRACT_OTP_CODE, CONTRACT_OTP_DESTINATION, NoDelivery};
 
 #[cfg(feature = "mfa")]
 pub use contract::CONTRACT_MFA_EMAIL;

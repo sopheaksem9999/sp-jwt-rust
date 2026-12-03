@@ -4,10 +4,11 @@
 #   scripts/contract_gate.sh [--phase1 | --phase2 | --suite <name>] [--dry-run]
 #
 # --phase1 (default): JS auth.contract + verify.contract, the JS cookie suite, Dart analyze/test
-#                     and the Dart live smoke (including its OTP second-factor step).
-# --suite <name>:     auth | verify | mfa | otp | sessions | account (auth, verify and mfa are wired;
-#                     the others report "not wired" and exit 3). `mfa` starts the harness with
-#                     CONTRACT_MFA=1 and runs the JS mfa contract suite.
+#                     and the Dart live smoke (including its OTP second-factor and first-factor
+#                     OTP steps).
+# --suite <name>:     auth | verify | mfa | otp | sessions | account (auth, verify, mfa and otp are
+#                     wired; the others report "not wired" and exit 3). `mfa` runs the JS mfa
+#                     contract suite, `otp` the JS first-factor otp suite (test mode, fixed code).
 # --phase2:           not wired yet (exit 3).
 # --dry-run:          print the commands, start nothing.
 #
@@ -38,8 +39,8 @@ if [ "$mode" = "phase2" ]; then
 fi
 if [ "$mode" = "suite" ]; then
   case "$suite" in
-    auth|verify|mfa) ;;
-    otp|sessions|account) echo "contract_gate: suite '$suite' is not wired" >&2; exit 3 ;;
+    auth|verify|mfa|otp) ;;
+    sessions|account) echo "contract_gate: suite '$suite' is not wired" >&2; exit 3 ;;
     *) echo "contract_gate: unknown suite '$suite'" >&2; exit 2 ;;
   esac
 fi
@@ -50,30 +51,33 @@ want() { [ "$mode" = "phase1" ] || [ "$suite" = "$1" ]; }
 want auth   && steps+=("$(js_cmd test/core/auth.contract.test.ts)")
 want verify && steps+=("$(js_cmd test/verify/verify.contract.test.ts)")
 want mfa    && steps+=("$(js_cmd test/mfa/mfa.contract.test.ts)")
+# Not part of --phase1: the suite expects `invalid_code` (422) for a wrong code at verify, the
+# PHP package answers 401 (see CHANGELOG), so it only runs on request.
+[ "$suite" = otp ] && steps+=("$(js_cmd test/otp/otp.contract.test.ts)")
 if [ "$mode" = "phase1" ]; then
   # The unit run must not see the harness: the mfa/otp/sessions/account/oauth/social contract
   # suites go live when SP_CONTRACT_URL is set, and those modules are Phase 2.
-  steps+=("(cd '$JS' && env -u SP_CONTRACT_URL -u SP_CONTRACT_TOKEN -u SP_CONTRACT_ISSUER -u SP_CONTRACT_USER_EMAIL -u SP_CONTRACT_USER_PASSWORD -u SP_CONTRACT_MFA_EMAIL -u SP_CONTRACT_MFA_PASSWORD bash -c 'pnpm typecheck && pnpm test && pnpm check')")
+  steps+=("(cd '$JS' && env -u SP_CONTRACT_URL -u SP_CONTRACT_TOKEN -u SP_CONTRACT_ISSUER -u SP_CONTRACT_USER_EMAIL -u SP_CONTRACT_USER_PASSWORD -u SP_CONTRACT_MFA_EMAIL -u SP_CONTRACT_MFA_PASSWORD -u SP_CONTRACT_OTP_DESTINATION -u SP_CONTRACT_OTP_CODE bash -c 'pnpm typecheck && pnpm test && pnpm check')")
   steps+=("(cd '$DART' && dart analyze && dart test)")
   steps+=("(cd '$SMOKE' && dart pub get --offline && dart run bin/smoke.dart)")
 fi
 
 if [ "$dry" = 1 ]; then
-  echo "CONTRACT_MFA=1 cargo run --features testing,mfa --example contract_server -- --port <free> --print-env"
+  echo "CONTRACT_MFA=1 CONTRACT_OTP=1 cargo run --features testing,mfa,first-factor-otp --example contract_server -- --port <free> --print-env"
   for s in "${steps[@]}"; do echo "$s"; done
   exit 0
 fi
 
 PORT="$(python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])')"
 cd "$ROOT"
-cargo build --features testing,mfa --example contract_server >/dev/null
+cargo build --features testing,mfa,first-factor-otp --example contract_server >/dev/null
 SERVER="$ROOT/target/debug/examples/contract_server"
 WORK="$(mktemp -d "${TMPDIR:-$ROOT/.superpowers}/contract_gate.XXXXXX")"
 trap 'kill "${SERVER_PID:-0}" 2>/dev/null || true; rm -rf "$WORK"' EXIT
 
-# The harness always runs with the MFA routes: the Dart smoke drives the OTP second factor, and
-# the JS mfa suite needs them. They add a second seeded user; the other suites never see it.
-export CONTRACT_MFA=1
+# The harness always runs with the MFA and first-factor OTP routes: the Dart smoke drives both,
+# and the JS mfa / otp suites need them. They add seeded users; the other suites never see them.
+export CONTRACT_MFA=1 CONTRACT_OTP=1
 
 # The credentials travel over a pipe straight into this shell's environment (never a file).
 mkfifo "$WORK/env"
