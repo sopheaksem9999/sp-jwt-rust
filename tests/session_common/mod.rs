@@ -631,6 +631,27 @@ pub struct Rig {
 }
 
 pub fn rig() -> Rig {
+    rig_with(|_| {}, None)
+}
+
+/// A rig with `new_device_event` on and `StoreDeviceHistory` wired over the spy.
+pub fn rig_device(on: bool) -> Rig {
+    rig_with(
+        move |cfg| cfg.new_device_event = on,
+        Some(Arc::new(|spy: Arc<SessionSpy>| {
+            Arc::new(sp_jwt_rust::modules::sessions::StoreDeviceHistory::new(spy))
+                as Arc<dyn sp_jwt_rust::token::DeviceHistory>
+        })),
+    )
+}
+
+pub type HistoryFactory =
+    Arc<dyn Fn(Arc<SessionSpy>) -> Arc<dyn sp_jwt_rust::token::DeviceHistory> + Send + Sync>;
+
+pub fn rig_with(
+    tweak: impl FnOnce(&mut sp_jwt_rust::SpJwtConfig),
+    history: Option<HistoryFactory>,
+) -> Rig {
     let store = Arc::new(MemoryTokenStore::default());
     let spy = Arc::new(SessionSpy::new(store.clone()));
     let clock = Arc::new(FixedClock::new(NOW));
@@ -639,11 +660,14 @@ pub fn rig() -> Rig {
     for id in ["1", "2"] {
         resolver.add(TestSubject::new(id));
     }
-    let cfg = test_config(SpAlgorithm::Rs256);
-    let tokens = Arc::new(
-        token_service_with(&cfg, clock.clone(), store.clone(), events.clone())
-            .with_resolver(resolver),
-    );
+    let mut cfg = test_config(SpAlgorithm::Rs256);
+    tweak(&mut cfg);
+    let mut service = token_service_with(&cfg, clock.clone(), store.clone(), events.clone())
+        .with_resolver(resolver);
+    if let Some(factory) = history {
+        service = service.with_device_history(factory(spy.clone()));
+    }
+    let tokens = Arc::new(service);
     let svc = sp_jwt_rust::modules::sessions::SessionService::new(
         spy.clone(),
         tokens.clone(),
@@ -671,6 +695,13 @@ impl Rig {
             .issue_token_pair(&TestSubject::new(user), ctx)
             .await
             .unwrap()
+    }
+
+    /// Signs `user` in with a full context.
+    pub async fn login_ctx(&self, user: &str, ctx: TokenContext) -> SpJwtResult<TokenPair> {
+        self.tokens
+            .issue_token_pair(&TestSubject::new(user), ctx)
+            .await
     }
 
     /// The principal behind a pair's access token.

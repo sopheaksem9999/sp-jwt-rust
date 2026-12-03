@@ -179,3 +179,7 @@ required-features = ["sessions"]
 [[test]]
 name = "session_http"
 required-features = ["sessions"]
+
+[[test]]
+name = "new_device_login"
+required-features = ["sessions"]

@@ -29,7 +29,7 @@ use crate::modules::mfa::{
 #[cfg(any(feature = "mfa", feature = "first-factor-otp"))]
 use crate::modules::otp::{OtpChannelSender, OtpDeliveryAwareSender, OtpSenders};
 #[cfg(feature = "sessions")]
-use crate::modules::sessions::SessionService;
+use crate::modules::sessions::{SessionService, StoreDeviceHistory};
 use crate::security::{HashKeyRepository, SecretHasher};
 #[cfg(feature = "first-factor-otp")]
 use crate::security::{MemoryRateLimitStore, RateLimitStore};
@@ -620,6 +620,13 @@ impl ServiceProvider for SpJwtRustServiceProvider {
                         .with_validators(self.registry.validators.clone());
                 if let Some(resolver) = &self.registry.resolver {
                     service = service.with_resolver(resolver.clone());
+                }
+                #[cfg(feature = "sessions")]
+                if config.new_device_event
+                    && let Some(store) = &session_store
+                {
+                    service = service
+                        .with_device_history(Arc::new(StoreDeviceHistory::new(store.clone())));
                 }
                 let service = Arc::new(service);
                 app.instance_as(service.clone());
