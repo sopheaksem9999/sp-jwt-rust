@@ -5,6 +5,7 @@ mod common;
 mod email;
 mod memory;
 mod records;
+mod reset;
 mod senders;
 mod store;
 mod token;
@@ -12,6 +13,7 @@ mod token;
 pub use email::{EmailVerificationBroker, EmailVerificationResult};
 pub use memory::MemoryAccountTokenStore;
 pub use records::{EmailVerificationRecord, PasswordResetRecord};
+pub use reset::{PasswordResetBroker, PasswordResetResult};
 pub use senders::{
     EmailVerificationDispatch, EmailVerificationSender, PasswordResetDispatch, PasswordResetSender,
 };

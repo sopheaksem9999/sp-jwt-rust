@@ -62,6 +62,15 @@ impl MemoryAccountTokenStore {
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
+
+    /// Tests only: inserts a reset row **without** marking the subject's other rows used, to
+    /// build the state two racing creates can leave behind (two live rows of one subject).
+    #[cfg(any(test, feature = "testing"))]
+    #[doc(hidden)]
+    pub fn insert_reset_keeping_others(&self, r: PasswordResetRecord) -> SpJwtResult<()> {
+        self.lock()?.reset.insert(r.id, r);
+        Ok(())
+    }
 }
 
 fn email_live(r: &EmailVerificationRecord, now: i64) -> bool {
@@ -151,12 +160,8 @@ impl AccountTokenStore for MemoryAccountTokenStore {
                     return Err(SpJwtError::Store("account token store is full".into()));
                 }
             }
-            let newest = r.order_key();
             for row in t.reset.values_mut() {
-                if row.user_type == r.user_type
-                    && row.user_id == r.user_id
-                    && row.used_at.is_none()
-                    && row.order_key() < newest
+                if row.user_type == r.user_type && row.user_id == r.user_id && row.used_at.is_none()
                 {
                     row.used_at = Some(r.created_at);
                 }

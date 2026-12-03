@@ -144,19 +144,15 @@ async fn release_reset_attempt_floors_at_zero() {
 async fn fifty_concurrent_consume_reset_one_true_and_other_unused_rows_of_subject_are_marked_used()
 {
     let store = Arc::new(MemoryAccountTokenStore::new(100));
-    // Two live rows of one subject: the row created later is inserted first, so inserting the
-    // older one does not kill it (only rows older than the inserted one die).
+    // Two live rows of one subject, the state two racing creates leave behind.
     store
-        .insert_reset(reset_row(2, "u1", NOW + 1, NOW + 3600))
-        .await
+        .insert_reset_keeping_others(reset_row(2, "u1", NOW + 1, NOW + 3600))
         .unwrap();
     store
-        .insert_reset(reset_row(1, "u1", NOW, NOW + 3600))
-        .await
+        .insert_reset_keeping_others(reset_row(1, "u1", NOW, NOW + 3600))
         .unwrap();
     store
-        .insert_reset(reset_row(3, "u2", NOW, NOW + 3600))
-        .await
+        .insert_reset_keeping_others(reset_row(3, "u2", NOW, NOW + 3600))
         .unwrap();
     assert!(
         store
@@ -197,7 +193,7 @@ async fn fifty_concurrent_consume_reset_one_true_and_other_unused_rows_of_subjec
 }
 
 #[tokio::test]
-async fn insert_reset_marks_subjects_older_unused_rows_used_but_not_other_subjects() {
+async fn insert_reset_marks_subjects_other_unused_rows_used_but_not_other_subjects() {
     let store = MemoryAccountTokenStore::new(100);
     store
         .insert_reset(reset_row(1, "u1", NOW, NOW + 3600))
@@ -217,20 +213,6 @@ async fn insert_reset_marks_subjects_older_unused_rows_used_but_not_other_subjec
     assert_eq!(
         store.find_reset(id(1)).await.unwrap().unwrap().used_at,
         Some(NOW + 5)
-    );
-    // a row newer than the inserted one is never touched (racing creates cannot kill each other)
-    store
-        .insert_reset(reset_row(5, "u1", NOW + 2, NOW + 3600))
-        .await
-        .unwrap();
-    assert!(
-        store
-            .find_reset(id(4))
-            .await
-            .unwrap()
-            .unwrap()
-            .used_at
-            .is_none()
     );
     assert!(
         store
@@ -253,6 +235,25 @@ async fn insert_reset_marks_subjects_older_unused_rows_used_but_not_other_subjec
     assert!(
         store
             .find_reset(id(4))
+            .await
+            .unwrap()
+            .unwrap()
+            .used_at
+            .is_none()
+    );
+    // whatever the clock says: a row with an earlier `created_at` inserted later still kills the
+    // pending one (skewed instances cannot leave an old link alive)
+    store
+        .insert_reset(reset_row(5, "u1", NOW + 2, NOW + 3600))
+        .await
+        .unwrap();
+    assert_eq!(
+        store.find_reset(id(4)).await.unwrap().unwrap().used_at,
+        Some(NOW + 2)
+    );
+    assert!(
+        store
+            .find_reset(id(5))
             .await
             .unwrap()
             .unwrap()

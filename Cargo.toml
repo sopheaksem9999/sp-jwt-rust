@@ -212,3 +212,7 @@ required-features = ["account"]
 [[test]]
 name = "email_verification"
 required-features = ["account"]
+
+[[test]]
+name = "password_reset"
+required-features = ["account"]

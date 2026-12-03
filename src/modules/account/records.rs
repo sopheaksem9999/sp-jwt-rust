@@ -80,10 +80,3 @@ impl fmt::Debug for PasswordResetRecord {
             .finish_non_exhaustive()
     }
 }
-
-impl PasswordResetRecord {
-    /// The total order that decides which of a subject's rows is older: creation second, then id.
-    pub(crate) fn order_key(&self) -> (i64, Uuid) {
-        (self.created_at, self.id)
-    }
-}

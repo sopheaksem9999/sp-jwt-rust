@@ -32,9 +32,8 @@ pub trait AccountTokenStore: Send + Sync {
     fn delete_email<'a>(&'a self, id: Uuid) -> BoxFuture<'a, SpJwtResult<()>>;
 
     /// Inserts a reset row and, in the same step, marks used every other unused row of the
-    /// subject that is **older** than it (by `(created_at, id)`): a new reset kills the pending
-    /// ones, and racing creates can never kill each other's newer row. A duplicate id is an
-    /// error.
+    /// subject: a new reset kills the pending ones (whatever their clock says, so skew between
+    /// instances cannot leave an old link alive). A duplicate id is an error.
     fn insert_reset<'a>(&'a self, r: PasswordResetRecord) -> BoxFuture<'a, SpJwtResult<()>>;
 
     fn find_reset<'a>(
