@@ -1199,10 +1199,52 @@ async fn exact_owner_scenarios() {
     );
 }
 
+/// Review item: many rotations of different keys that all propose the same successor public id.
+/// One wins, every other answers `DuplicatePublicId` (the service retries with a new id), never
+/// a store error, and every loser's old key is still live.
+async fn same_successor_id_race() {
+    let store = Arc::new(SqlApiKeyStore::new(None));
+    for n in 0..50u128 {
+        store
+            .insert(key_row(3_000 + n, "dup", &format!("dupold{n:010}")))
+            .await
+            .unwrap();
+    }
+    let outcomes = fifty(|n| {
+        let store = store.clone();
+        async move {
+            store
+                .rotate(
+                    id(3_000 + n as u128),
+                    None,
+                    NOW + 1,
+                    key_row(3_100 + n as u128, "dup", "dupsamesuccessor"),
+                )
+                .await
+        }
+    })
+    .await;
+    let rotated = outcomes
+        .iter()
+        .filter(|o| matches!(o, Ok(ApiKeyRotateOutcome::Rotated)))
+        .count();
+    let duplicate = outcomes
+        .iter()
+        .filter(|o| matches!(o, Ok(ApiKeyRotateOutcome::DuplicatePublicId)))
+        .count();
+    assert_eq!((rotated, duplicate), (1, 49), "{outcomes:?}");
+    let live = store
+        .revoke_for_owner("tenant", "dup", NOW + 2)
+        .await
+        .unwrap();
+    assert_eq!(live, 50, "49 untouched old keys plus the one successor");
+}
+
 // ---- live PostgreSQL / MySQL (ignored) ---------------------------------------------------
 
 async fn live_scenarios() {
     exact_owner_scenarios().await;
+    same_successor_id_race().await;
     account_scenarios(&SqlAccountTokenStore::new(None)).await;
     key_store_scenarios(&SqlApiKeyStore::new(None)).await;
     let store = Arc::new(SqlApiKeyStore::new(None));
