@@ -49,6 +49,17 @@ pub enum SpJwtEvent {
         access_token_id: Uuid,
         session_id: Uuid,
     },
+    MfaChallengeCreated {
+        challenge_id: Uuid,
+        session_id: Uuid,
+        subject_type: String,
+        subject_id: String,
+    },
+    MfaChallengeCompleted {
+        challenge_id: Uuid,
+        subject_type: String,
+        subject_id: String,
+    },
     OtpCodeCreated {
         otp_id: Uuid,
         challenge_id: Option<Uuid>,
@@ -111,6 +122,8 @@ impl SpJwtEvent {
             Self::AllUserTokensRevoked { .. } => "AllUserTokensRevoked",
             Self::SessionRevoked { .. } => "SessionRevoked",
             Self::NewDeviceLogin { .. } => "NewDeviceLogin",
+            Self::MfaChallengeCreated { .. } => "MfaChallengeCreated",
+            Self::MfaChallengeCompleted { .. } => "MfaChallengeCompleted",
             Self::OtpCodeCreated { .. } => "OtpCodeCreated",
             Self::OtpCodeSent { .. } => "OtpCodeSent",
             Self::OtpCodeResent { .. } => "OtpCodeResent",
