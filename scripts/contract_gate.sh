@@ -49,7 +49,9 @@ want() { [ "$mode" = "phase1" ] || [ "$suite" = "$1" ]; }
 want auth   && steps+=("$(js_cmd test/core/auth.contract.test.ts)")
 want verify && steps+=("$(js_cmd test/verify/verify.contract.test.ts)")
 if [ "$mode" = "phase1" ]; then
-  steps+=("(cd '$JS' && pnpm typecheck && pnpm test && pnpm check)")
+  # The unit run must not see the harness: the mfa/otp/sessions/account/oauth/social contract
+  # suites go live when SP_CONTRACT_URL is set, and those modules are Phase 2.
+  steps+=("(cd '$JS' && env -u SP_CONTRACT_URL -u SP_CONTRACT_TOKEN -u SP_CONTRACT_ISSUER -u SP_CONTRACT_USER_EMAIL -u SP_CONTRACT_USER_PASSWORD bash -c 'pnpm typecheck && pnpm test && pnpm check')")
   steps+=("(cd '$DART' && dart analyze && dart test)")
   steps+=("(cd '$SMOKE' && dart pub get --offline && dart run bin/smoke.dart)")
 fi

@@ -55,6 +55,18 @@ The default store for `SP_JWT_STORE=database` is `SqlTokenStore` over the applic
 
 Refresh needs a `SubjectResolver` (`with_subject_resolver`) to find the account again. A configuration without one is refused at boot (and reported by `sp-jwt:validate` as `subject_resolver`); `sp-jwt:keys` and `sp-jwt:validate` still run without it. Timezone: the `app.timezone != UTC` warning of the PHP validator is not implemented (the framework config exposes no timezone); keep the database on UTC.
 
+## Token endpoints, middlewares and the contract gate
+
+With `SP_JWT_TOKEN_ENDPOINTS_ENABLED=true` the provider mounts `POST /{SP_JWT_TOKEN_ENDPOINTS_ROUTE_PREFIX}/token/refresh` and `/token/revoke` (default prefix `auth`).
+
+- **Refresh source** (`SP_JWT_REFRESH_TRANSPORT`): `body` reads the JSON body only; `cookie` reads the HttpOnly cookie only (a body token is ignored); `both` lets a non-empty body token win, otherwise the cookie. CSRF (double submit: the `sp_csrf` cookie echoed in `X-SP-CSRF`) is checked only when the token came from the cookie; a mismatch is `403 {"message":"CSRF token mismatch."}`, never `401`, because clients read `401` as "session ended". Cookie parsing fails closed: a duplicated cookie name counts as no cookie, values over 512 bytes are ignored, and a `SameSite=None` cookie is always `Secure`.
+- **Failures** are `401 {"message":"Unauthenticated."}`; with `SP_JWT_TOKEN_ENDPOINTS_RESPONSE_ENVELOPE=sp-laravel-api` they also carry `error_code` (`10002`, `10008` for 403, `10004` for 400/413/422, `10010` for 5xx) and `data: null`. A failed cookie-borne refresh expires both cookies. Responses carry `Cache-Control: no-store`.
+- **Revoke** authenticates by bearer token first, then by the refresh token in the body or cookie, and is idempotent. It expires the cookies whenever the transport uses cookies and the request carried the refresh cookie.
+- **Middlewares**: `AuthenticateJwt` (`401`), `RequireJwtScope` (all scopes, else `403`) and `RequireAnyJwtScope` (any scope; an empty list is `403`). Add them with `.middleware(..)` on a route; the principal is then in `request.extension::<JwtPrincipal>()`.
+- **Custom envelopes**: register one with `SpJwtRustServiceProvider::with_response_envelope(name, Arc<dyn ResponseEnvelope>)` and select it by name; an unregistered name fails `sp-jwt:validate` and boot.
+
+`scripts/contract_gate.sh` runs the client suites against `examples/contract_server.rs`, a loopback-only server with an in-memory store and an ephemeral signing key (`cargo run --features testing --example contract_server -- --port 18000 [--print-env]`). `--print-env` prints a throwaway token and the seeded user's password, so only use it when you mean to read them. Phase 1 covers the JS `auth` and `verify` contract suites, the JS and Dart unit suites and a Dart live smoke; the mfa, otp, sessions, account and oauth suites are Phase 2.
+
 ## Bridging to your own principal type
 
 The crate defines its own `JwtPrincipal` and never depends on another auth crate. If your application has its own principal type, add a small middleware that reads `JwtPrincipal` from the request extensions and inserts yours.
