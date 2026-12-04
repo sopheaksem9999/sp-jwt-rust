@@ -286,3 +286,29 @@ fn env_value_never_appears_in_errors_or_debug() {
     let err = EnvFile::put_if_absent(&env, "bad key", &Secret::new("TOPSECRETVALUE")).unwrap_err();
     assert!(!format!("{err} {err:?}").contains("TOPSECRETVALUE"));
 }
+
+#[test]
+fn export_followed_by_any_whitespace_counts_as_defined_and_is_never_duplicated() {
+    let _g = lock();
+    let dir = root();
+    let env = dir.path().join(".env");
+    for (index, prefix) in ["export ", "export\t", "export  \t ", "  export\t"]
+        .iter()
+        .enumerate()
+    {
+        let key = format!("SP_JWT_EXP{index}");
+        std::fs::write(&env, format!("{prefix}{key}=1\n")).unwrap();
+        assert!(EnvFile::has_key(&env, &key).unwrap(), "{prefix:?}");
+        assert!(
+            !EnvFile::put_if_absent(&env, &key, &Secret::new("2")).unwrap(),
+            "{prefix:?}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&env).unwrap().matches(&key).count(),
+            1
+        );
+    }
+    // a key that merely starts with "export" is a different key
+    std::fs::write(&env, "exportSP_JWT_Q=1\n").unwrap();
+    assert!(!EnvFile::has_key(&env, "SP_JWT_Q").unwrap());
+}

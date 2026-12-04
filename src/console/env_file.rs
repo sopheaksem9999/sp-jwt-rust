@@ -8,7 +8,9 @@
 use std::path::Path;
 
 use super::fs::{FsError, create_new, replace_file};
+
 use crate::secret::Secret;
+use std::fs::File;
 
 /// Largest `.env` file this helper will read.
 const MAX_ENV_BYTES: u64 = 1024 * 1024;
@@ -66,10 +68,51 @@ fn defines(text: &str, key: &str) -> bool {
         if line.starts_with('#') {
             return false;
         }
-        let line = line.strip_prefix("export ").map_or(line, str::trim_start);
+        // `export` followed by any whitespace (a tab too) is the shell form of an assignment.
+        let line = match line.strip_prefix("export") {
+            Some(rest) if rest.starts_with(char::is_whitespace) => rest.trim_start(),
+            _ => line,
+        };
         line.split_once('=')
             .is_some_and(|(name, _)| name.trim() == key)
     })
+}
+
+/// Creates the missing `path` (`0600`) atomically: the content is staged in a temp file next to
+/// it and hard-linked into place, so the destination either does not exist or is complete (a
+/// failed write leaves nothing behind) and a file created by someone else in the meantime is
+/// never replaced (`Exists`).
+fn create_missing(
+    path: &Path,
+    bytes: &[u8],
+    write: &dyn Fn(&mut File, &[u8]) -> std::io::Result<()>,
+) -> Result<(), FsError> {
+    let parent = path.parent().ok_or(FsError::Invalid)?;
+    let name = path.file_name().ok_or(FsError::Invalid)?;
+    let temp = parent.join(format!(".{}.{}.tmp", name.to_string_lossy(), temp_suffix()));
+    let mut file = create_new(&temp, 0o600).map_err(|_| FsError::Io)?;
+    let staged = write(&mut file, bytes).and_then(|()| file.sync_all());
+    drop(file);
+    let result = match staged {
+        Ok(()) => std::fs::hard_link(&temp, path).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::AlreadyExists {
+                FsError::Exists
+            } else {
+                FsError::Io
+            }
+        }),
+        Err(_) => Err(FsError::Io),
+    };
+    let _ = std::fs::remove_file(&temp);
+    result
+}
+
+fn temp_suffix() -> String {
+    use rand::Rng;
+    let mut rng = rand::rngs::OsRng;
+    (0..12)
+        .map(|_| char::from(b'a' + rng.gen_range(0..26u8)))
+        .collect()
 }
 
 impl EnvFile {
@@ -89,15 +132,10 @@ impl EnvFile {
         }
         match read(path)? {
             Read::Missing => {
-                let mut file = create_new(path, 0o600).map_err(|e| {
-                    if e.kind() == std::io::ErrorKind::AlreadyExists {
-                        FsError::Exists
-                    } else {
-                        FsError::Io
-                    }
-                })?;
                 let line = format!("{key}={}\n", value.expose());
-                std::io::Write::write_all(&mut file, line.as_bytes()).map_err(|_| FsError::Io)?;
+                create_missing(path, line.as_bytes(), &|file, bytes| {
+                    std::io::Write::write_all(file, bytes)
+                })?;
                 Ok(true)
             }
             Read::Text(text, mode) => {
@@ -114,5 +152,54 @@ impl EnvFile {
                 Ok(true)
             }
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn names(dir: &Path) -> Vec<String> {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect()
+    }
+
+    #[test]
+    fn a_failed_write_leaves_no_partial_env_file_and_no_temp_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let env = dir.path().join(".env");
+        let result = create_missing(&env, b"SP_JWT_A=1\n", &|file, bytes| {
+            // half of the content reaches the temp file, then the disk "fills up"
+            std::io::Write::write_all(file, &bytes[..4])?;
+            Err(std::io::Error::other("injected"))
+        });
+        assert_eq!(result, Err(FsError::Io));
+        assert!(names(dir.path()).is_empty(), "{:?}", names(dir.path()));
+    }
+
+    #[test]
+    fn creation_is_complete_0600_and_never_replaces_a_file_created_meanwhile() {
+        let dir = tempfile::tempdir().unwrap();
+        let env = dir.path().join(".env");
+        create_missing(&env, b"SP_JWT_A=1\n", &|f, b| {
+            std::io::Write::write_all(f, b)
+        })
+        .unwrap();
+        assert_eq!(std::fs::read_to_string(&env).unwrap(), "SP_JWT_A=1\n");
+        assert_eq!(
+            std::fs::metadata(&env).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(names(dir.path()), [".env"]);
+        // the destination appeared in between: refused, theirs is untouched, no temp left
+        let result = create_missing(&env, b"SP_JWT_B=2\n", &|f, b| {
+            std::io::Write::write_all(f, b)
+        });
+        assert_eq!(result, Err(FsError::Exists));
+        assert_eq!(std::fs::read_to_string(&env).unwrap(), "SP_JWT_A=1\n");
+        assert_eq!(names(dir.path()), [".env"]);
     }
 }
