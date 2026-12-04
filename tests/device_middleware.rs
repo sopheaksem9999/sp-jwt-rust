@@ -95,6 +95,15 @@ fn build(env: &[(&str, &str)]) -> Application {
                 route
                     .get("/scope-any", ok)
                     .middleware(RequireAnyJwtScope::new(["device"]));
+                // an earlier middleware left a device-typed principal behind: still refused
+                route
+                    .get("/planted", ok)
+                    .middleware(PlantDevicePrincipal)
+                    .middleware(RequireJwtScope::new(["device"]));
+                route
+                    .get("/planted-authed", ok)
+                    .middleware(PlantDevicePrincipal)
+                    .middleware(AuthenticateJwt);
                 // a device middleware in front of a scope check does not make the device a user
                 route
                     .get("/device-then-scope", ok)
@@ -103,6 +112,28 @@ fn build(env: &[(&str, &str)]) -> Application {
             });
         })
         .create()
+}
+
+/// Stores a bare `JwtPrincipal` of subject type `device` in the request extensions, as a
+/// careless host middleware might.
+struct PlantDevicePrincipal;
+
+impl laravel::http::Middleware for PlantDevicePrincipal {
+    async fn handle(
+        &self,
+        mut request: Request,
+        next: laravel::http::Next,
+    ) -> laravel::Result<laravel::http::Response> {
+        request.extensions_mut().insert(JwtPrincipal {
+            subject_id: "planted".into(),
+            subject_type: "device".into(),
+            session_id: uuid::Uuid::new_v4(),
+            token_id: uuid::Uuid::new_v4(),
+            scopes: vec!["device".into()],
+            claims: serde_json::Map::new(),
+        });
+        Ok(next.run(request).await)
+    }
 }
 
 fn app() -> Application {
@@ -278,4 +309,18 @@ async fn last_seen_is_written_at_most_once_per_interval_and_a_failed_write_is_ha
         "a failing last_seen write never fails authentication"
     );
     assert_eq!(touches(&h), base + 2);
+}
+
+#[laravel::test(app = app)]
+async fn a_device_typed_principal_planted_in_the_extensions_is_refused_by_user_guards(
+    app: Application,
+) {
+    let pair = user_pair(&app).await;
+    for (path, status) in [("/planted", 403), ("/planted-authed", 401)] {
+        assert_eq!(
+            get(&app, path, &pair).await.status().as_u16(),
+            status,
+            "{path}"
+        );
+    }
 }

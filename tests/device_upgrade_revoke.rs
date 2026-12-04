@@ -777,3 +777,34 @@ async fn concurrent_refresh_rotations_cannot_resurrect_a_revoked_device() {
         }
     }
 }
+
+#[tokio::test]
+async fn device_for_principal_requires_the_device_subject_type() {
+    let rig = device_rig();
+    let a = register(&rig, "ios").await;
+    let principal = rig
+        .tokens
+        .authenticate(a.tokens.access_token.expose())
+        .await
+        .unwrap();
+    assert_eq!(
+        rig.service
+            .device_for_principal(&principal)
+            .await
+            .unwrap()
+            .id,
+        a.device.id
+    );
+    // a user principal whose id happens to be a device row id is not that device
+    let mut as_user = principal.clone();
+    as_user.subject_type = "user".into();
+    assert_eq!(
+        rig.service
+            .device_for_principal(&as_user)
+            .await
+            .unwrap_err(),
+        SpJwtError::Unauthenticated
+    );
+    rig.devices.inner.revoke(&a.device.id, NOW).await.unwrap();
+    assert!(rig.service.device_for_principal(&principal).await.is_err());
+}
