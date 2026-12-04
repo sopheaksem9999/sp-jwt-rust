@@ -1,6 +1,8 @@
 //! HTTP routes of the package.
 
 mod cookie;
+#[cfg(feature = "devices")]
+mod devices;
 mod envelope;
 #[cfg(feature = "first-factor-otp")]
 mod first_factor;
@@ -15,6 +17,8 @@ mod token;
 mod jwks;
 
 pub use cookie::{RefreshCookie, cookie_lines, http_date, single_header};
+#[cfg(feature = "devices")]
+pub use devices::register_device_routes;
 pub use envelope::{
     EnvelopeRegistry, ResponseEnvelope, ResponseEnvelopeMode, failure_body, token_payload,
     wrap_success,

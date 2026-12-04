@@ -180,6 +180,22 @@ pub enum SpJwtEvent {
     ApiKeyRevoked {
         api_key_id: Uuid,
     },
+    /// `device_id` is the device's public id.
+    DeviceRegistered {
+        device_id: Uuid,
+    },
+    /// `user` is the `(subject_type, subject_id)` that was signed out of the device, or `None`
+    /// when the whole device was revoked.
+    DeviceRevoked {
+        device_id: Uuid,
+        user: Option<(String, String)>,
+    },
+    DeviceUpgradedToUser {
+        device_id: Uuid,
+        subject_type: String,
+        subject_id: String,
+        session_id: Uuid,
+    },
 }
 
 /// Where events go. Dispatch is synchronous and must not fail: a sink that cannot deliver
@@ -237,6 +253,9 @@ impl SpJwtEvent {
             Self::ApiKeyUsed { .. } => "ApiKeyUsed",
             Self::ApiKeyRotated { .. } => "ApiKeyRotated",
             Self::ApiKeyRevoked { .. } => "ApiKeyRevoked",
+            Self::DeviceRegistered { .. } => "DeviceRegistered",
+            Self::DeviceRevoked { .. } => "DeviceRevoked",
+            Self::DeviceUpgradedToUser { .. } => "DeviceUpgradedToUser",
         }
     }
 }

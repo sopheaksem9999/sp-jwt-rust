@@ -20,7 +20,8 @@ mfa = ["totp"]
 totp = ["dep:totp-rs", "dep:aes-gcm"]
 first-factor-otp = []
 api-keys = ["dep:ipnet"]
-devices = []
+# The device module revokes a user's sessions on a device through the session store.
+devices = ["sessions"]
 account = []
 sessions = []
 oauth-server = ["dep:url"]
@@ -50,7 +51,7 @@ laravel-rust = { version = "0.1", default-features = false, features = ["databas
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
-tokio = { version = "1", features = ["sync"] }
+tokio = { version = "1", features = ["sync", "time"] }
 uuid = { version = "1", features = ["v4", "v7", "serde"] }
 base64 = "0.22"
 jsonwebtoken = { version = "10", features = ["rust_crypto"] }
@@ -244,3 +245,44 @@ required-features = ["account", "api-keys"]
 [[test]]
 name = "phase2_gate"
 required-features = ["account", "api-keys", "mfa", "first-factor-otp", "sessions"]
+
+# SPAPI-46 (devices).
+[[test]]
+name = "token_store_device"
+required-features = ["devices"]
+
+[[test]]
+name = "device_rate_limit"
+required-features = ["devices"]
+
+[[test]]
+name = "device_store"
+required-features = ["devices"]
+
+[[test]]
+name = "device_service"
+required-features = ["devices"]
+
+[[test]]
+name = "device_upgrade_revoke"
+required-features = ["devices"]
+
+[[test]]
+name = "device_http"
+required-features = ["devices"]
+
+[[test]]
+name = "device_middleware"
+required-features = ["devices"]
+
+[[test]]
+name = "device_validate"
+required-features = ["devices"]
+
+[[test]]
+name = "contract_harness_devices"
+required-features = ["testing", "devices"]
+
+[[test]]
+name = "token_store_device_live"
+required-features = ["devices"]

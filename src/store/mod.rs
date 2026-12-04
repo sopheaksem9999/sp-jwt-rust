@@ -14,7 +14,7 @@ pub use sql::{Dialect, SqlTokenStore};
 
 use uuid::Uuid;
 
-use crate::error::{BoxFuture, SpJwtResult};
+use crate::error::{BoxFuture, SpJwtError, SpJwtResult};
 
 /// Access and refresh token rows (PHP `sp_jwt_access_tokens` / `sp_jwt_refresh_tokens`).
 /// Timestamps are unix seconds supplied by the caller's `Clock`; revoked rows are kept.
@@ -60,4 +60,27 @@ pub trait TokenStore: Send + Sync {
 
     /// Revokes one access row and its live refresh rows; an unknown id is a no-op.
     fn revoke_access<'a>(&'a self, access_id: Uuid, now: i64) -> BoxFuture<'a, SpJwtResult<()>>;
+
+    /// Revokes every live row of every session that has an access row whose `device_id` is
+    /// `device_id` (any subject) or that belongs to the subject `("device", device_id)`, and
+    /// returns the ids of the sessions that had live rows, once each. Identifiers compare
+    /// exactly. A store that does not implement it answers an error, never a silent no-op: a
+    /// revoke that does nothing is a security hole.
+    fn revoke_device<'a>(
+        &'a self,
+        _device_id: &'a str,
+        _now: i64,
+    ) -> BoxFuture<'a, SpJwtResult<Vec<Uuid>>> {
+        Box::pin(async { Err(SpJwtError::Store("unsupported".into())) })
+    }
+
+    /// Hard-deletes the refresh rows, then the access rows, of the given subjects of one type;
+    /// returns how many rows were deleted. Same default as [`revoke_device`](Self::revoke_device).
+    fn delete_for_subjects<'a>(
+        &'a self,
+        _user_type: &'a str,
+        _user_ids: &'a [String],
+    ) -> BoxFuture<'a, SpJwtResult<u64>> {
+        Box::pin(async { Err(SpJwtError::Store("unsupported".into())) })
+    }
 }

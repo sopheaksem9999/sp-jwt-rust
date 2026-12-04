@@ -22,6 +22,11 @@ use crate::modules::account::{
 };
 #[cfg(feature = "api-keys")]
 use crate::modules::api_keys::{ApiKeyService, ApiKeyStore, MemoryApiKeyStore, SqlApiKeyStore};
+#[cfg(feature = "devices")]
+use crate::modules::devices::{
+    AttestationVerifier, ChainedSubjectResolver, DeviceRateLimit, DeviceService, DeviceStore,
+    DeviceSubjectResolver, MemoryDeviceStore, SqlDeviceStore,
+};
 #[cfg(feature = "first-factor-otp")]
 use crate::modules::first_factor::{
     DefaultFirstFactorUserResolver, FirstFactorOtpBroker, FirstFactorOtpRatePolicy,
@@ -38,7 +43,7 @@ use crate::modules::otp::{OtpChannelSender, OtpDeliveryAwareSender, OtpSenders};
 #[cfg(feature = "sessions")]
 use crate::modules::sessions::{SessionService, StoreDeviceHistory};
 use crate::security::{HashKeyRepository, SecretHasher};
-#[cfg(feature = "first-factor-otp")]
+#[cfg(any(feature = "first-factor-otp", feature = "devices"))]
 use crate::security::{MemoryRateLimitStore, RateLimitStore};
 use crate::signing::{ConfigSigningKeyRepository, SigningKey, SigningKeyRepository};
 #[cfg(feature = "sessions")]
@@ -74,8 +79,12 @@ pub struct SpJwtRegistry {
     first_factor_resolver: Option<Arc<dyn FirstFactorUserResolver>>,
     #[cfg(feature = "first-factor-otp")]
     first_factor_serializer: Option<Arc<dyn FirstFactorUserSerializer>>,
-    #[cfg(feature = "first-factor-otp")]
+    #[cfg(any(feature = "first-factor-otp", feature = "devices"))]
     rate_limit_store: Option<Arc<dyn RateLimitStore>>,
+    #[cfg(feature = "devices")]
+    device_store: Option<Arc<dyn DeviceStore>>,
+    #[cfg(feature = "devices")]
+    attestation_verifier: Option<Arc<dyn AttestationVerifier>>,
     #[cfg(feature = "api-keys")]
     api_key_store: Option<Arc<dyn ApiKeyStore>>,
     #[cfg(feature = "account")]
@@ -124,6 +133,12 @@ pub struct SpJwtServices {
     /// wired (a store, a user resolver and an OTP sender, or `test_mode` outside production).
     #[cfg(feature = "first-factor-otp")]
     pub first_factor: Option<Arc<FirstFactorOtpBroker>>,
+    /// The device service, when `devices.enabled` and the session store is available.
+    #[cfg(feature = "devices")]
+    pub devices: Option<Arc<DeviceService>>,
+    /// Subject types a user-facing guard refuses (devices add `device`, so a device token can
+    /// never pass as a user).
+    pub reject_subject_types: Vec<String>,
     /// The API key service, when `api_keys.enabled` and a store is available (the host's
     /// `with_api_key_store`, or the memory store for `SP_JWT_STORE=memory`).
     #[cfg(feature = "api-keys")]
@@ -319,10 +334,28 @@ impl SpJwtRustServiceProvider {
 
     /// The crate-wide rate-limit store (default: a bounded in-memory one, which is per process:
     /// a deployment with several instances supplies a shared implementation).
-    #[cfg(feature = "first-factor-otp")]
+    #[cfg(any(feature = "first-factor-otp", feature = "devices"))]
     #[must_use]
     pub fn with_rate_limit_store(mut self, store: Arc<dyn RateLimitStore>) -> Self {
         self.registry.rate_limit_store = Some(store);
+        self
+    }
+
+    /// Where devices are stored. Defaults to `MemoryDeviceStore` when `SP_JWT_STORE=memory`,
+    /// `SqlDeviceStore` with `database`.
+    #[cfg(feature = "devices")]
+    #[must_use]
+    pub fn with_device_store(mut self, store: Arc<dyn DeviceStore>) -> Self {
+        self.registry.device_store = Some(store);
+        self
+    }
+
+    /// The host's attestation verifier. Without one, `devices.attestation.required` fails
+    /// closed (boot refuses to start).
+    #[cfg(feature = "devices")]
+    #[must_use]
+    pub fn with_attestation_verifier(mut self, verifier: Arc<dyn AttestationVerifier>) -> Self {
+        self.registry.attestation_verifier = Some(verifier);
         self
     }
 
@@ -662,6 +695,20 @@ impl ServiceProvider for SpJwtRustServiceProvider {
                 bound.insert("rate_limit_store");
             }
         }
+        #[cfg(feature = "devices")]
+        {
+            if self.registry.rate_limit_store.is_some() {
+                bound.insert("rate_limit_store");
+            }
+            if self.registry.device_store.is_some() {
+                bound.insert("device_store");
+            }
+            if self.registry.attestation_verifier.is_some() {
+                bound.insert("attestation_verifier");
+            }
+        }
+        #[cfg(feature = "devices")]
+        let mut devices: Option<Arc<DeviceService>> = None;
         #[cfg(feature = "api-keys")]
         if self.registry.api_key_store.is_some() {
             bound.insert("api_key_store");
@@ -773,9 +820,37 @@ impl ServiceProvider for SpJwtRustServiceProvider {
                 }
                 #[cfg(feature = "first-factor-otp")]
                 let (ff_hasher, ff_events) = (hasher.clone(), events.clone());
+                #[cfg(feature = "devices")]
+                let (dev_hasher, dev_events) = (hasher.clone(), events.clone());
                 let mut service =
                     TokenService::new(codec, store.clone(), hasher, clock.clone(), events, &config)
                         .with_validators(self.registry.validators.clone());
+                #[cfg(feature = "devices")]
+                let device_store: Option<Arc<dyn DeviceStore>> =
+                    config.devices.enabled.then(|| {
+                        self.registry.device_store.clone().unwrap_or_else(|| {
+                            if config.store == StoreKind::Memory {
+                                Arc::new(MemoryDeviceStore::new(100_000)) as Arc<dyn DeviceStore>
+                            } else {
+                                Arc::new(SqlDeviceStore::new(None))
+                            }
+                        })
+                    });
+                #[cfg(feature = "devices")]
+                if let Some(device_store) = &device_store {
+                    let device_resolver: Arc<dyn SubjectResolver> =
+                        Arc::new(DeviceSubjectResolver::new(
+                            device_store.clone(),
+                            config.devices.default_scopes.clone(),
+                        ));
+                    service = service.with_resolver(Arc::new(ChainedSubjectResolver::new(
+                        Some(device_resolver),
+                        self.registry.resolver.clone(),
+                    )));
+                } else if let Some(resolver) = &self.registry.resolver {
+                    service = service.with_resolver(resolver.clone());
+                }
+                #[cfg(not(feature = "devices"))]
                 if let Some(resolver) = &self.registry.resolver {
                     service = service.with_resolver(resolver.clone());
                 }
@@ -788,6 +863,24 @@ impl ServiceProvider for SpJwtRustServiceProvider {
                 }
                 let service = Arc::new(service);
                 app.instance_as(service.clone());
+                #[cfg(feature = "devices")]
+                if let (Some(device_store), Some(sessions)) = (device_store, &session_store) {
+                    let mut device_service = DeviceService::new(
+                        config.devices.clone(),
+                        device_store,
+                        service.clone(),
+                        sessions.clone(),
+                        dev_hasher,
+                        clock.clone(),
+                        dev_events,
+                    );
+                    if let Some(verifier) = &self.registry.attestation_verifier {
+                        device_service = device_service.with_attestation(verifier.clone());
+                    }
+                    let device_service = Arc::new(device_service);
+                    app.instance_as(device_service.clone());
+                    devices = Some(device_service);
+                }
                 #[cfg(feature = "first-factor-otp")]
                 {
                     first_factor = self.build_first_factor(
@@ -826,6 +919,8 @@ impl ServiceProvider for SpJwtRustServiceProvider {
             }
             _ => None,
         };
+        #[cfg(feature = "devices")]
+        let config_devices_enabled = config.devices.enabled;
         let services = Arc::new(SpJwtServices {
             config,
             clock,
@@ -842,6 +937,17 @@ impl ServiceProvider for SpJwtRustServiceProvider {
             mfa: mfa_services,
             #[cfg(feature = "first-factor-otp")]
             first_factor,
+            #[cfg(feature = "devices")]
+            devices: devices.clone(),
+            reject_subject_types: {
+                #[allow(unused_mut)]
+                let mut types: Vec<String> = Vec::new();
+                #[cfg(feature = "devices")]
+                if devices.is_some() || config_devices_enabled {
+                    types.push(crate::modules::devices::DEVICE_SUBJECT_TYPE.to_owned());
+                }
+                types
+            },
             #[cfg(feature = "api-keys")]
             api_keys,
             #[cfg(feature = "account")]
@@ -855,6 +961,24 @@ impl ServiceProvider for SpJwtRustServiceProvider {
             let services = services.clone();
             app.routing().routes(move |route| {
                 crate::http::register_first_factor_routes(route, services, broker);
+            });
+        }
+
+        #[cfg(feature = "devices")]
+        if let Some(device_service) = services.devices.clone() {
+            let rate_store: Arc<dyn RateLimitStore> = self
+                .registry
+                .rate_limit_store
+                .clone()
+                .unwrap_or_else(|| Arc::new(MemoryRateLimitStore::default()));
+            let limit = Arc::new(DeviceRateLimit::new(
+                rate_store,
+                services.config.devices.rate_limit_per_minute,
+                services.clock.clone(),
+            ));
+            let services = services.clone();
+            app.routing().routes(move |route| {
+                crate::http::register_device_routes(route, services, device_service, limit);
             });
         }
 

@@ -39,7 +39,33 @@ pub fn bearer_token(headers: &HeaderMap) -> Option<&str> {
 /// Authenticates a request's headers: parse the bearer token, then ask the bound
 /// [`AccessTokenAuthenticator`]. With no authenticator bound it fails closed. The store is only
 /// reached through the authenticator, after the header was accepted.
+///
+/// A principal whose subject type is in `SpJwtServices::reject_subject_types` (a device token
+/// when the devices module is on) is `Unauthenticated`: a user-facing guard never accepts it.
 pub fn jwt_request_guard<'a>(
+    headers: &'a HeaderMap,
+    services: &'a SpJwtServices,
+) -> BoxFuture<'a, SpJwtResult<JwtPrincipal>> {
+    Box::pin(async move {
+        let principal = authenticate_bearer(headers, services).await?;
+        if rejected_subject(services, &principal) {
+            return Err(SpJwtError::Unauthenticated);
+        }
+        Ok(principal)
+    })
+}
+
+/// Whether `principal`'s subject type is one user-facing guards refuse.
+pub(crate) fn rejected_subject(services: &SpJwtServices, principal: &JwtPrincipal) -> bool {
+    services
+        .reject_subject_types
+        .contains(&principal.subject_type)
+}
+
+/// The bearer token's principal of any subject type (no reject filter). Only the device
+/// middleware, which wants exactly the types the filter refuses, calls this directly.
+#[cfg_attr(not(feature = "devices"), allow(dead_code))]
+pub(crate) fn authenticate_bearer<'a>(
     headers: &'a HeaderMap,
     services: &'a SpJwtServices,
 ) -> BoxFuture<'a, SpJwtResult<JwtPrincipal>> {

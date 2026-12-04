@@ -540,6 +540,11 @@ pub fn contract_app_events(
         !flags.api_keys,
         "CONTRACT_API_KEYS=1 needs the `api-keys` feature (cargo run --features testing,api-keys ...)"
     );
+    #[cfg(not(feature = "devices"))]
+    assert!(
+        !flags.devices,
+        "CONTRACT_DEVICES=1 needs the `devices` feature (cargo run --features testing,devices ...)"
+    );
     let _ = (flags, resend_cooldown_secs);
     let transport = match transport {
         "cookie" => RefreshTransport::Cookie,
@@ -639,6 +644,10 @@ pub fn contract_app_events(
             #[cfg(feature = "api-keys")]
             if flags.api_keys {
                 cfg.api_keys.enabled = true;
+            }
+            #[cfg(feature = "devices")]
+            if flags.devices {
+                cfg.devices.enabled = true;
             }
             #[cfg(feature = "sessions")]
             if flags.sessions {
