@@ -611,4 +611,19 @@ impl TokenService {
         });
         Ok(())
     }
+
+    /// Revokes every session started on a device (any subject, plus the device's own) and emits
+    /// one `SessionRevoked` per session that had live rows. Returns those session ids.
+    pub async fn revoke_device(&self, device_id: &str) -> SpJwtResult<Vec<Uuid>> {
+        let revoked = self
+            .store
+            .revoke_device(device_id, self.clock.now_unix())
+            .await?;
+        for session_id in &revoked {
+            self.events.dispatch(SpJwtEvent::SessionRevoked {
+                session_id: *session_id,
+            });
+        }
+        Ok(revoked)
+    }
 }

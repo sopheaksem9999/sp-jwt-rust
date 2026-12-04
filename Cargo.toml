@@ -20,7 +20,8 @@ mfa = ["totp"]
 totp = ["dep:totp-rs", "dep:aes-gcm"]
 first-factor-otp = []
 api-keys = ["dep:ipnet"]
-devices = []
+# The device module revokes a user's sessions on a device through the session store.
+devices = ["sessions"]
 account = []
 sessions = []
 oauth-server = ["dep:url"]
@@ -244,3 +245,8 @@ required-features = ["account", "api-keys"]
 [[test]]
 name = "phase2_gate"
 required-features = ["account", "api-keys", "mfa", "first-factor-otp", "sessions"]
+
+# SPAPI-46 (devices).
+[[test]]
+name = "token_store_device"
+required-features = ["devices"]

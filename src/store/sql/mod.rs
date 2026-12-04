@@ -5,6 +5,7 @@
 //! Database errors become a fixed `SpJwtError::Store` text: never the SQL, a parameter or a
 //! driver message.
 
+mod device;
 mod dialect;
 mod rotate;
 mod rows;
@@ -25,6 +26,7 @@ use laravel::db::AnyConnection;
 use laravel::db::sqlx::AssertSqlSafe;
 use uuid::Uuid;
 
+pub use device::{DeleteSql, DeviceSql};
 pub use dialect::Dialect;
 pub use rotate::RotateSql;
 #[cfg(any(
@@ -127,6 +129,16 @@ impl SqlTokenStore {
     #[cfg(feature = "sessions")]
     pub fn render_session_sql(dialect: Dialect, except_session: bool) -> SessionSql {
         SessionSql::render(dialect, except_session)
+    }
+
+    /// The statements of the device-wide revoke, rendered for `dialect` (tests, diagnostics).
+    pub fn render_device_sql(dialect: Dialect) -> DeviceSql {
+        DeviceSql::render(dialect)
+    }
+
+    /// The hard-delete statements for `count` subject ids, rendered for `dialect`.
+    pub fn render_delete_for_subjects(dialect: Dialect, count: usize) -> DeleteSql {
+        DeleteSql::render(dialect, count)
     }
 
     /// The statements of one rotation, rendered for `dialect` (tests, diagnostics).
@@ -385,5 +397,21 @@ impl TokenStore for SqlTokenStore {
             .await
             .map_err(|e| rotate::recover(&e))
         })
+    }
+
+    fn revoke_device<'a>(
+        &'a self,
+        device_id: &'a str,
+        now: i64,
+    ) -> BoxFuture<'a, SpJwtResult<Vec<Uuid>>> {
+        Box::pin(self.revoke_device_rows(device_id, now))
+    }
+
+    fn delete_for_subjects<'a>(
+        &'a self,
+        user_type: &'a str,
+        user_ids: &'a [String],
+    ) -> BoxFuture<'a, SpJwtResult<u64>> {
+        Box::pin(self.delete_subject_rows(user_type, user_ids))
     }
 }

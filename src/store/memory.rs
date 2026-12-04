@@ -236,6 +236,93 @@ impl TokenStore for MemoryTokenStore {
         })
     }
 
+    fn revoke_device<'a>(
+        &'a self,
+        device_id: &'a str,
+        now: i64,
+    ) -> BoxFuture<'a, SpJwtResult<Vec<Uuid>>> {
+        Box::pin(async move {
+            let mut state = self.lock()?;
+            let mut sessions: Vec<Uuid> = state
+                .access
+                .values()
+                .filter(|row| {
+                    row.device_id.as_deref() == Some(device_id)
+                        || (row.user_type == "device" && row.user_id == device_id)
+                })
+                .map(|row| row.session_id)
+                .collect();
+            sessions.sort_unstable();
+            sessions.dedup();
+            let mut revoked = Vec::new();
+            for session in sessions {
+                if state.revoke_session_rows(session, None, now) > 0 {
+                    revoked.push(session);
+                }
+            }
+            Ok(revoked)
+        })
+    }
+
+    fn delete_for_subjects<'a>(
+        &'a self,
+        user_type: &'a str,
+        user_ids: &'a [String],
+    ) -> BoxFuture<'a, SpJwtResult<u64>> {
+        Box::pin(async move {
+            let mut state = self.lock()?;
+            let mut deleted = 0u64;
+            for user_id in user_ids {
+                let key = (user_type.to_owned(), user_id.clone());
+                let Some(sessions) = state.subjects.remove(&key) else {
+                    continue;
+                };
+                for session in sessions {
+                    let Some((access_ids, refresh_ids)) = state.sessions.get(&session).cloned()
+                    else {
+                        continue;
+                    };
+                    let mine = |t: &str, i: &str| t == user_type && i == user_id;
+                    for id in &refresh_ids {
+                        if state
+                            .refresh
+                            .get(id)
+                            .is_some_and(|r| mine(&r.user_type, &r.user_id))
+                        {
+                            state.refresh.remove(id);
+                            deleted += 1;
+                        }
+                    }
+                    for id in &access_ids {
+                        if state
+                            .access
+                            .get(id)
+                            .is_some_and(|a| mine(&a.user_type, &a.user_id))
+                        {
+                            state.access.remove(id);
+                            deleted += 1;
+                        }
+                    }
+                    let (a, r) = (access_ids, refresh_ids);
+                    let remaining_a: Vec<Uuid> = a
+                        .into_iter()
+                        .filter(|i| state.access.contains_key(i))
+                        .collect();
+                    let remaining_r: Vec<Uuid> = r
+                        .into_iter()
+                        .filter(|i| state.refresh.contains_key(i))
+                        .collect();
+                    if remaining_a.is_empty() && remaining_r.is_empty() {
+                        state.sessions.remove(&session);
+                    } else {
+                        state.sessions.insert(session, (remaining_a, remaining_r));
+                    }
+                }
+            }
+            Ok(deleted)
+        })
+    }
+
     fn revoke_access<'a>(&'a self, access_id: Uuid, now: i64) -> BoxFuture<'a, SpJwtResult<()>> {
         Box::pin(async move {
             let mut state = self.lock()?;
