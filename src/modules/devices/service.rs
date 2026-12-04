@@ -197,12 +197,12 @@ impl DeviceService {
         self
     }
 
-    /// The device config this service runs with.
     /// The device store (the retention command prunes through it).
     pub(crate) fn store(&self) -> &Arc<dyn DeviceStore> {
         &self.store
     }
 
+    /// The device config this service runs with.
     pub fn config(&self) -> &SpDevicesConfig {
         &self.cfg
     }

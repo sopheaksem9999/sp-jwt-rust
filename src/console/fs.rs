@@ -7,7 +7,7 @@
 //! a `0600` temp file next to the destination and renames it over it (atomic: a reader sees
 //! the old or the new file, never a torn one).
 //!
-//! Known limit: the checks are made path by path, not with `openat` file descriptors, so a
+//! Known limit (accepted): the checks are made path by path, not with `openat` file descriptors, so a
 //! local attacker who can swap a directory for a symlink between the check and the write can
 //! still redirect it. The directories involved belong to the operator running the command.
 

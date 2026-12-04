@@ -201,6 +201,7 @@ fn insecure_refresh_cookie_is_an_error_outside_test_environments_and_none_withou
     let key = "token_endpoints.refresh_cookie.secure";
     let mut c = valid_cfg();
     c.token_endpoints.refresh_cookie.secure = false;
+    c.token_endpoints.refresh_transport = sp_jwt_rust::RefreshTransport::Cookie;
     let prod = AppEnv::new("production", true);
     let r = report(&c, &prod);
     assert!(error_keys(&r).contains(&key));

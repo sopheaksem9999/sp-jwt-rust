@@ -161,6 +161,11 @@ pub(crate) fn validate_and_report(
         bound,
     });
     print_report(console, &report, false);
+    if !report.is_ok() {
+        console.error(
+            "The files were written, but the command exits 1 because validation reported errors.",
+        );
+    }
     report.is_ok()
 }
 

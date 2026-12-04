@@ -291,3 +291,28 @@ fn embedded_templates_mention_the_sp_jwt_prefix_and_never_the_php_artisan_comman
         assert!(!text.contains(TEST_HASH_KEY));
     }
 }
+
+#[laravel::test]
+async fn boost_and_agent_exit_1_after_writing_when_validation_reports_errors_and_say_so() {
+    // no signing key configured: the merge succeeds, validation fails
+    for command in ["sp-jwt:boost", "sp-jwt:agent --mcp"] {
+        let rig = Rig::fresh_with_resolver(
+            command.split(' ').next().unwrap(),
+            &[
+                ("SP_JWT_STORE", "memory"),
+                ("SP_JWT_ALLOW_MEMORY_STORE", "true"),
+            ],
+        );
+        let cmd = rig.app.command(command).await;
+        cmd.assert_failed();
+        assert!(
+            rig.path(".mcp.json").exists(),
+            "{command}: the merge still happened"
+        );
+        assert!(
+            cmd.error_output().contains("files were written"),
+            "{command}: {}",
+            cmd.error_output()
+        );
+    }
+}

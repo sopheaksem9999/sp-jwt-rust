@@ -75,6 +75,7 @@ fn matrix() -> Vec<Row> {
             name: "cookie not Secure in production",
             envs: vec![
                 ("APP_ENV", "production"),
+                ("SP_JWT_REFRESH_TRANSPORT", "cookie"),
                 ("SP_JWT_REFRESH_COOKIE_SECURE", "false"),
             ],
             key: "token_endpoints.refresh_cookie.secure",
@@ -83,6 +84,7 @@ fn matrix() -> Vec<Row> {
             name: "cookie not Secure in staging",
             envs: vec![
                 ("APP_ENV", "staging"),
+                ("SP_JWT_REFRESH_TRANSPORT", "both"),
                 ("SP_JWT_REFRESH_COOKIE_SECURE", "false"),
             ],
             key: "token_endpoints.refresh_cookie.secure",
@@ -198,6 +200,26 @@ async fn clean_config_exits_0_and_warnings_do_not_change_the_exit_code() {
 }
 
 #[laravel::test]
+async fn an_insecure_cookie_setting_is_ignored_when_the_refresh_token_never_travels_in_a_cookie() {
+    // body transport (the default): the cookie is never sent, so the setting is inert
+    for env in ["production", "staging", "test"] {
+        let r = rig(&[("APP_ENV", env), ("SP_JWT_REFRESH_COOKIE_SECURE", "false")]);
+        let cmd = r.app.command("sp-jwt:validate --json").await;
+        let parsed: Value = serde_json::from_str(cmd.output().trim()).unwrap();
+        let keys: Vec<&str> = parsed["errors"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|e| e["key"].as_str())
+            .collect();
+        assert!(
+            !keys.contains(&"token_endpoints.refresh_cookie.secure"),
+            "{env}: {keys:?}"
+        );
+    }
+}
+
+#[laravel::test]
 async fn csrf_off_is_only_a_warning_in_test_environments() {
     let r = rig(&[
         ("APP_ENV", "local"),
@@ -246,6 +268,7 @@ fn boot_refuses_to_start_on_the_same_errors() {
     let app = test_builder(SpJwtRustServiceProvider::new())
         .with_env("APP_ENV", "production")
         .with_env("SP_JWT_ALLOW_MEMORY_STORE", "true")
+        .with_env("SP_JWT_REFRESH_TRANSPORT", "cookie")
         .with_env("SP_JWT_REFRESH_COOKIE_SECURE", "false")
         .with_env("SP_JWT_REFRESH_COOKIE_DOMAIN", CANARY_DOMAIN)
         .create();

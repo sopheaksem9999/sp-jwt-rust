@@ -1,5 +1,5 @@
 use super::ValidationContext;
-use crate::config::{ConfigIssue, StoreKind};
+use crate::config::{ConfigIssue, RefreshTransport, StoreKind};
 
 /// Algorithms the signing module supports (pinned globally; the token header is never trusted).
 const ALGORITHMS: [&str; 6] = ["RS256", "RS384", "RS512", "ES256", "ES384", "EdDSA"];
@@ -84,9 +84,12 @@ pub(super) fn check(ctx: &ValidationContext, out: &mut Vec<ConfigIssue>) {
             key,
             "same_site=none requires a Secure cookie (browsers drop it otherwise)",
         ));
-    } else if !cookie.secure && !ctx.env.allows_test_mode() {
+    } else if !cookie.secure
+        && !ctx.env.allows_test_mode()
+        && cfg.token_endpoints.refresh_transport != RefreshTransport::Body
+    {
         // An allow-list: only local, testing, dev and development may send the refresh cookie
-        // over plain HTTP.
+        // over plain HTTP. With body transport the cookie is never sent, so the setting is inert.
         out.push(ConfigIssue::error(
             key,
             "the refresh cookie must be Secure outside local and test environments",
