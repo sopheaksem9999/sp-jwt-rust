@@ -81,6 +81,8 @@ pub struct SpyTokens {
     pub touches: AtomicUsize,
     pub fail_touch: AtomicBool,
     pub fail_find: AtomicBool,
+    /// Retire the refresh row right after it was read (a concurrent winner).
+    pub retire_on_find: AtomicBool,
 }
 
 impl SpyTokens {
@@ -91,6 +93,7 @@ impl SpyTokens {
             touches: AtomicUsize::new(0),
             fail_touch: AtomicBool::new(false),
             fail_find: AtomicBool::new(false),
+            retire_on_find: AtomicBool::new(false),
         })
     }
 
@@ -130,7 +133,15 @@ impl OAuthTokenStore for SpyTokens {
         if let Err(e) = self.find_gate() {
             return Box::pin(async move { Err(e) });
         }
-        self.inner.find_refresh_by_public_id(public_id)
+        let retire = self.retire_on_find.load(Ordering::SeqCst);
+        let inner = self.inner.clone();
+        Box::pin(async move {
+            let row = inner.find_refresh_by_public_id(public_id).await?;
+            if let (true, Some(row)) = (retire, &row) {
+                inner.revoke_refresh(row.id, NOW).await?;
+            }
+            Ok(row)
+        })
     }
     fn touch_access_last_used<'a>(&'a self, id: Uuid, now: i64) -> BoxFuture<'a, SpJwtResult<()>> {
         self.touches.fetch_add(1, Ordering::SeqCst);

@@ -1,7 +1,6 @@
 //! The optional OAuth 2.0 authorization server (`oauth-server`): typed RFC 6749 errors, request
 //! parsing, client authentication, storage traits, opaque tokens and the grant handlers.
 
-#![allow(dead_code)] // TEMPORARY: the grants (Tasks 5, 7, 8) consume the minting helpers
 
 mod client_auth;
 mod clients;

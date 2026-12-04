@@ -12,6 +12,7 @@ use uuid::Uuid;
 
 mod authorization_code;
 mod client_credentials;
+mod refresh;
 
 use super::client_auth::ClientCredentials;
 use super::clients::{GRANT_REFRESH_TOKEN, OAuthClientRepository};
@@ -96,10 +97,19 @@ fn authorization_code_grant<'a>(
     Box::pin(s.issue_authorization_code_token(r, c))
 }
 
+fn refresh_token_grant<'a>(
+    s: &'a OAuthServerService,
+    r: &'a OAuthRequest,
+    c: &'a ClientCredentials,
+) -> BoxFuture<'a, Result<OAuthTokenResponse, OAuthError>> {
+    Box::pin(s.issue_refresh_token_grant(r, c))
+}
+
 /// The grants this server speaks, keyed by `grant_type`; later grants add a line each.
 const GRANTS: &[(&str, GrantHandler)] = &[
     ("authorization_code", authorization_code_grant),
     ("client_credentials", client_credentials_grant),
+    ("refresh_token", refresh_token_grant),
 ];
 
 pub(crate) fn server_error(_: SpJwtError) -> OAuthError {
