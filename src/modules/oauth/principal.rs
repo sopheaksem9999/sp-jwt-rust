@@ -33,6 +33,8 @@ pub struct OAuthTokenResponse {
     pub expires_in: i64,
     pub refresh_token: Option<Secret>,
     pub scopes: Vec<String>,
+    /// RFC 8693 2.2.1; only a token exchange sets it.
+    pub issued_token_type: Option<&'static str>,
 }
 
 impl OAuthTokenResponse {
@@ -46,6 +48,9 @@ impl OAuthTokenResponse {
         body.insert("scope".into(), json!(self.scopes.join(" ")));
         if let Some(refresh) = &self.refresh_token {
             body.insert("refresh_token".into(), json!(refresh.expose()));
+        }
+        if let Some(kind) = self.issued_token_type {
+            body.insert("issued_token_type".into(), json!(kind));
         }
         Value::Object(body)
     }

@@ -38,8 +38,9 @@ pub use records::{
 };
 pub use scopes::{MAX_SCOPE_BYTES, MAX_SCOPES, OAuthScopeRepository};
 pub use service::{
-    AuthorizeError, AuthorizeParams, OAuthAuthorizationCode, OAuthAuthorizationRequest,
-    OAuthConsentContext, OAuthDeviceAuthorization, OAuthDeviceCodeRequest, OAuthServerService,
+    ACCESS_TOKEN_TYPE, AuthorizeError, AuthorizeParams, OAuthAuthorizationCode,
+    OAuthAuthorizationRequest, OAuthConsentContext, OAuthDeviceAuthorization,
+    OAuthDeviceCodeRequest, OAuthServerService, TOKEN_EXCHANGE_GRANT,
 };
 pub use store::{
     MemoryOAuthStore, OAuthClientStore, OAuthGrantStore, OAuthSql, OAuthStores, OAuthTokenStore,
