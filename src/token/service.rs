@@ -266,6 +266,17 @@ impl TokenService {
                 }
                 ctx.revalidate()?;
             }
+            // A before hook may have changed the scopes or claims: every validator sees the
+            // final context too, so a hook cannot bypass a policy (the first pass above keeps
+            // the documented order).
+            if !hooks.before_hooks().is_empty() {
+                for validator in &self.validators {
+                    validator.validate(subject, &ctx).await?;
+                }
+                for validator in hooks.validators() {
+                    validator.validate(subject, &ctx).await?;
+                }
+            }
         }
 
         let user_type = subject.jwt_subject_type().to_owned();
@@ -330,7 +341,7 @@ impl TokenService {
         }
         if let Some(hooks) = &self.hooks {
             for (index, hook) in hooks.after_hooks().iter().enumerate() {
-                if hook(subject, &pair).await.is_err() {
+                if !crate::hooks::run_after_hook(hook, subject, &pair).await {
                     hooks.report_after_failure(index);
                 }
             }

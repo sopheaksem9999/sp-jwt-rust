@@ -144,6 +144,9 @@ async fn order_is_validators_then_before_then_issue_then_after() {
             "registry-validator",
             "before-1:rows=0",
             "before-2:rows=0",
+            // second pass on the context the before hooks produced
+            "service-validator",
+            "registry-validator",
             "after-1:rows=1:events=1",
             "after-2:rows=1:events=1",
         ]
@@ -480,14 +483,18 @@ async fn hooks_run_on_issue_token_pair_but_not_on_refresh_rotation() {
             .filter(|e| *e == "registry-validator")
             .count()
     };
-    assert_eq!(registry_validators(), 1);
+    assert_eq!(
+        registry_validators(),
+        2,
+        "before and after the before hooks"
+    );
     let rotated = service
         .rotate_refresh_token(pair.refresh_token.expose(), None)
         .await
         .unwrap();
     assert_ne!(rotated.access_id, pair.access_id);
     assert_eq!(*counts.lock().unwrap(), (1, 1, 0), "rotation runs no hooks");
-    assert_eq!(registry_validators(), 1, "nor the registry's validators");
+    assert_eq!(registry_validators(), 2, "nor the registry's validators");
     // a second issue runs them again
     service.issue_token_pair(&user(), ctx()).await.unwrap();
     assert_eq!(*counts.lock().unwrap(), (2, 2, 0));
@@ -541,4 +548,77 @@ async fn the_provider_wires_the_registry_into_the_container_token_service(
         .await
         .unwrap();
     assert_eq!(row.claims["via_provider"], true);
+}
+
+struct RefusesScope(&'static str);
+
+impl TokenContextValidator for RefusesScope {
+    fn validate<'a>(
+        &'a self,
+        _subject: &'a dyn JwtSubject,
+        ctx: &'a TokenContext,
+    ) -> BoxFuture<'a, SpJwtResult<()>> {
+        Box::pin(async move {
+            if ctx.scopes.iter().any(|s| s == self.0) {
+                Err(SpJwtError::Forbidden)
+            } else {
+                Ok(())
+            }
+        })
+    }
+}
+
+#[tokio::test]
+async fn a_before_hook_cannot_bypass_a_registry_validator() {
+    let r = rig(|hooks, _, _, _| {
+        hooks.validate_token_context(Arc::new(RefusesScope("admin")));
+        hooks.before_token_issue(before_hook(|_s, ctx| {
+            Box::pin(async move { Ok(ctx.with_scopes(vec!["admin".into()])) })
+        }));
+    });
+    let err = r
+        .service
+        .issue_token_pair(&user(), ctx())
+        .await
+        .unwrap_err();
+    assert!(matches!(err, SpJwtError::Forbidden), "{err:?}");
+    assert_eq!(r.store.count("insert_pair"), 0);
+    // the same hook without the validator is fine (the validator is what refused)
+    let ok = rig(|hooks, _, _, _| {
+        hooks.before_token_issue(before_hook(|_s, ctx| {
+            Box::pin(async move { Ok(ctx.with_scopes(vec!["admin".into()])) })
+        }));
+    });
+    ok.service.issue_token_pair(&user(), ctx()).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_panicking_after_hook_is_logged_and_swallowed_and_the_pair_is_returned() {
+    let r = rig(|hooks, log, _, _| {
+        hooks.after_token_issue(after_hook(|_s, _p| {
+            Box::pin(async { panic!("SECRET-PANIC token=abc") })
+        }));
+        hooks.after_token_issue(after_hook(|_s, _p| panic!("SECRET-PANIC-SYNC")));
+        let log = log.clone();
+        hooks.after_token_issue(after_hook(move |_s, _p| {
+            let log = log.clone();
+            Box::pin(async move {
+                push(&log, "third-after");
+                Ok(())
+            })
+        }));
+    });
+    let pair = r.service.issue_token_pair(&user(), ctx()).await.unwrap();
+    r.service
+        .validate_access_token(pair.access_token.expose())
+        .await
+        .unwrap();
+    assert_eq!(r.store.count("insert_pair"), 1);
+    assert_eq!(
+        entries(&r.log).last().map(String::as_str),
+        Some("third-after")
+    );
+    let failures = entries(&r.failures);
+    assert_eq!(failures.len(), 2, "{failures:?}");
+    assert!(failures.iter().all(|f| !f.contains("SECRET")));
 }

@@ -6,8 +6,16 @@
 //! (the service's own, then the registry's), `before_token_issue` hooks in registration order,
 //! the device-history check, sign, insert, `TokenIssued`, `NewDeviceLogin`, then the
 //! `after_token_issue` hooks. Refresh rotation runs none of them.
+//!
+//! When at least one `before_token_issue` hook is registered, the validators run a second time
+//! on the context the hooks produced (a hook can not undo a policy by editing scopes or
+//! claims). The first pass keeps the order above.
 
+use std::future::Future;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::pin::Pin;
 use std::sync::Arc;
+use std::task::{Context, Poll};
 
 use crate::contracts::{JwtSubject, TokenContext, TokenContextValidator};
 use crate::error::{BoxFuture, SpJwtResult};
@@ -24,7 +32,8 @@ pub type BeforeIssueHook = Arc<
 
 /// Runs after the pair is persisted and `TokenIssued` was emitted. An error is reported through
 /// the failure log (fixed text, never the error) and swallowed: it never fails an issued pair.
-/// A panic is not caught.
+/// A panic (while building or while polling the future) is caught and treated the same way.
+/// There is no timeout: a slow after hook delays the response of the issuing call.
 pub type AfterIssueHook = Arc<
     dyn for<'a> Fn(&'a dyn JwtSubject, &'a TokenPair) -> BoxFuture<'a, SpJwtResult<()>>
         + Send
@@ -125,5 +134,32 @@ impl HookRegistry {
             Some(log) => log(&line),
             None => eprintln!("{line}"),
         }
+    }
+}
+
+/// Polls an after hook's future and turns a panic into `false`, like an `Err`.
+struct Guarded<'a>(BoxFuture<'a, SpJwtResult<()>>);
+
+impl Future for Guarded<'_> {
+    type Output = bool;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<bool> {
+        match catch_unwind(AssertUnwindSafe(|| self.0.as_mut().poll(cx))) {
+            Ok(Poll::Pending) => Poll::Pending,
+            Ok(Poll::Ready(result)) => Poll::Ready(result.is_ok()),
+            Err(_) => Poll::Ready(false),
+        }
+    }
+}
+
+/// Runs one after hook; `true` when it succeeded, `false` on `Err` or a panic.
+pub(crate) async fn run_after_hook(
+    hook: &AfterIssueHook,
+    subject: &dyn JwtSubject,
+    pair: &TokenPair,
+) -> bool {
+    match catch_unwind(AssertUnwindSafe(|| hook(subject, pair))) {
+        Ok(future) => Guarded(future).await,
+        Err(_) => false,
     }
 }
