@@ -63,10 +63,11 @@ use sp_jwt_rust::modules::devices::{
     DeviceSubjectResolver, MemoryDeviceStore,
 };
 use sp_jwt_rust::security::{HashKeyRepository, SecretHasher};
+use sp_jwt_rust::store::session::SessionStore;
 use sp_jwt_rust::testing::{StaticSubjectResolver, TestSubject, test_config, token_service_with};
 use sp_jwt_rust::{
     BoxFuture, FixedClock, MemoryTokenStore, RecordingEventSink, SpAlgorithm, SpJwtConfig,
-    SpJwtError, SpJwtResult, SubjectResolver, TokenService,
+    SpJwtError, SpJwtResult, SubjectResolver, TokenService, TokenStore,
 };
 
 /// A device store that counts calls and can be told to fail.
@@ -224,7 +225,7 @@ pub struct DeviceRig {
     pub service: Arc<DeviceService>,
     pub devices: Arc<CountingDevices>,
     pub tokens: Arc<TokenService>,
-    pub token_store: Arc<MemoryTokenStore>,
+    pub token_store: Arc<dyn TokenStore>,
     pub hasher: Arc<SecretHasher>,
     pub clock: Arc<FixedClock>,
     pub events: Arc<RecordingEventSink>,
@@ -240,12 +241,22 @@ pub fn device_rig_with(
     tweak: impl FnOnce(&mut SpJwtConfig),
     verifier: Option<Arc<dyn AttestationVerifier>>,
 ) -> DeviceRig {
+    device_rig_over(tweak, verifier, Arc::new(MemoryTokenStore::default()))
+}
+
+pub fn device_rig_over<S>(
+    tweak: impl FnOnce(&mut SpJwtConfig),
+    verifier: Option<Arc<dyn AttestationVerifier>>,
+    token_store: Arc<S>,
+) -> DeviceRig
+where
+    S: TokenStore + SessionStore + 'static,
+{
     let mut cfg = test_config(SpAlgorithm::Rs256);
     cfg.devices.enabled = true;
     tweak(&mut cfg);
     let clock = Arc::new(FixedClock::new(NOW));
     let events = Arc::new(RecordingEventSink::new());
-    let token_store = Arc::new(MemoryTokenStore::default());
     let devices = Arc::new(CountingDevices {
         inner: MemoryDeviceStore::default(),
         calls: Mutex::new(HashMap::new()),
@@ -265,8 +276,13 @@ pub fn device_rig_with(
         Some(users.clone() as Arc<dyn SubjectResolver>),
     ));
     let tokens = Arc::new(
-        token_service_with(&cfg, clock.clone(), token_store.clone(), events.clone())
-            .with_resolver(chain),
+        token_service_with(
+            &cfg,
+            clock.clone(),
+            token_store.clone() as Arc<dyn TokenStore>,
+            events.clone(),
+        )
+        .with_resolver(chain),
     );
     let hasher = Arc::new(SecretHasher::new(Arc::new(
         HashKeyRepository::new(&cfg.hash_keys).expect("hash keys"),
@@ -275,7 +291,7 @@ pub fn device_rig_with(
         cfg.devices.clone(),
         devices.clone(),
         tokens.clone(),
-        token_store.clone(),
+        token_store.clone() as Arc<dyn SessionStore>,
         hasher.clone(),
         clock.clone(),
         events.clone(),
@@ -287,11 +303,45 @@ pub fn device_rig_with(
         service: Arc::new(service),
         devices,
         tokens,
-        token_store,
+        token_store: token_store as Arc<dyn TokenStore>,
         hasher,
         clock,
         events,
         users,
         cfg,
     }
+}
+
+use sp_jwt_rust::{TokenContext, TokenPair};
+
+/// A user login (`user_id`, type `user`) that carries `device` as its device id.
+pub async fn user_login(
+    rig: &DeviceRig,
+    user_id: &str,
+    device: Option<&DeviceRecord>,
+) -> TokenPair {
+    let mut ctx = TokenContext::new().unwrap();
+    if let Some(d) = device {
+        ctx = ctx.with_device(&d.public_id.to_string(), d.name.as_deref());
+    }
+    rig.tokens
+        .issue_token_pair(&TestSubject::new(user_id), ctx)
+        .await
+        .unwrap()
+}
+
+/// Whether the access token still validates.
+pub async fn access_ok(rig: &DeviceRig, pair: &TokenPair) -> bool {
+    rig.tokens
+        .validate_access_token(pair.access_token.expose())
+        .await
+        .is_ok()
+}
+
+/// Whether the refresh token can still be rotated (it is consumed when it can).
+pub async fn refresh_ok(rig: &DeviceRig, pair: &TokenPair) -> bool {
+    rig.tokens
+        .rotate_refresh_token(pair.refresh_token.expose(), None)
+        .await
+        .is_ok()
 }

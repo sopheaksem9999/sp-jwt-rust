@@ -12,7 +12,7 @@ use sp_jwt_rust::modules::devices::{
     AttestationVerifier, DeviceError, DeviceFailure, DeviceRegistration, DeviceStore,
     NullAttestationVerifier,
 };
-use sp_jwt_rust::{AccessTokenAuthenticator, SpJwtError, SpJwtEvent, TokenStore};
+use sp_jwt_rust::{AccessTokenAuthenticator, SpJwtError, SpJwtEvent};
 
 fn reg(platform: &str) -> DeviceRegistration {
     DeviceRegistration::new(platform)

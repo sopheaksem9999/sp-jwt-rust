@@ -10,11 +10,11 @@ use serde_json::{Map, Value};
 use uuid::Uuid;
 
 use super::attestation::{ATTESTATION_TIMEOUT, AttestationSubject};
-use super::resolver::DeviceSubject;
+use super::resolver::{DEVICE_SUBJECT_TYPE, DeviceSubject};
 use super::{AttestationVerifier, DeviceProof, DeviceRecord, DeviceStore, NullAttestationVerifier};
 use crate::clock::Clock;
 use crate::config::SpDevicesConfig;
-use crate::contracts::TokenContext;
+use crate::contracts::{JwtPrincipal, JwtSubject, TokenContext};
 use crate::error::{SpJwtError, SpJwtResult};
 use crate::events::{EventSink, SpJwtEvent};
 use crate::secret::Secret;
@@ -116,7 +116,6 @@ pub struct DeviceService {
     pub(super) cfg: SpDevicesConfig,
     pub(super) store: Arc<dyn DeviceStore>,
     pub(super) tokens: Arc<TokenService>,
-    #[allow(dead_code)] // read by `revoke_for_user` (next task)
     pub(super) sessions: Arc<dyn SessionStore>,
     pub(super) hasher: Arc<SecretHasher>,
     pub(super) attestation: Arc<dyn AttestationVerifier>,
@@ -371,5 +370,129 @@ impl DeviceService {
         .with_device(&proof.public_id.to_string(), proof.name.as_deref());
         let subject = DeviceSubject::new((**proof).clone(), self.cfg.default_scopes.clone());
         self.tokens.issue_token_pair(&subject, ctx).await
+    }
+
+    /// A proof from a live device access token: the subject type must be `device`, the token
+    /// row must still be live and the device row must exist and not be revoked.
+    pub async fn proof_from_principal(&self, principal: &JwtPrincipal) -> SpJwtResult<DeviceProof> {
+        if principal.subject_type != DEVICE_SUBJECT_TYPE
+            || !self.tokens.principal_is_live(principal).await?
+        {
+            return Err(SpJwtError::Unauthenticated);
+        }
+        match self.store.find(&principal.subject_id).await? {
+            Some(device) if !device.is_revoked() => Ok(DeviceProof::new(device)),
+            _ => Err(SpJwtError::Unauthenticated),
+        }
+    }
+
+    /// Attaches `user` to the proven device: optionally ends the device's own guest sessions,
+    /// links the pair and issues the user's token pair carrying the device id. A user whose
+    /// type is `device` is refused. A device revoked while this runs gets its sessions revoked
+    /// again and the call fails, so a revoke is never resurrected by an upgrade.
+    pub async fn upgrade_to_user(
+        &self,
+        proof: &DeviceProof,
+        user: &dyn JwtSubject,
+        ctx: Option<TokenContext>,
+        end_guest_sessions: bool,
+    ) -> SpJwtResult<TokenPair> {
+        if user.jwt_subject_type() == DEVICE_SUBJECT_TYPE {
+            return Err(SpJwtError::InvalidInput { field: "user" });
+        }
+        self.live_device(&proof.id).await?;
+        let user_type = user.jwt_subject_type().to_owned();
+        let user_id = user.jwt_subject_id();
+        // link first: a failing link changes nothing else
+        self.store
+            .upsert_link(&proof.id, &user_type, &user_id, self.clock.now_unix())
+            .await?;
+        if end_guest_sessions {
+            self.tokens
+                .revoke_all_for_subject(DEVICE_SUBJECT_TYPE, &proof.id, None)
+                .await?;
+        }
+        let ctx = match ctx {
+            Some(ctx) => ctx,
+            None => TokenContext::new()?,
+        }
+        .with_device(&proof.public_id.to_string(), proof.name.as_deref());
+        let pair = self.tokens.issue_token_pair(user, ctx).await?;
+        if self.live_device(&proof.id).await.is_err() {
+            self.tokens
+                .revoke_device(&proof.public_id.to_string())
+                .await?;
+            return Err(SpJwtError::Unauthenticated);
+        }
+        self.events.dispatch(SpJwtEvent::DeviceUpgradedToUser {
+            device_id: proof.public_id,
+            subject_type: user_type,
+            subject_id: user_id,
+            session_id: pair.session_id,
+        });
+        Ok(pair)
+    }
+
+    async fn live_device(&self, id: &str) -> SpJwtResult<DeviceRecord> {
+        match self.store.find(id).await? {
+            Some(device) if !device.is_revoked() => Ok(device),
+            _ => Err(SpJwtError::Unauthenticated),
+        }
+    }
+
+    /// The user's non-revoked, linked devices.
+    pub async fn devices_for_user(&self, user: &dyn JwtSubject) -> SpJwtResult<Vec<DeviceRecord>> {
+        self.store
+            .devices_for_user(user.jwt_subject_type(), &user.jwt_subject_id())
+            .await
+    }
+
+    /// Detaches one user from a device: their links and their sessions started on it end; the
+    /// device and everyone else stay. An unknown device is `Ok(())`.
+    pub async fn revoke_for_user(&self, user: &dyn JwtSubject, public_id: Uuid) -> SpJwtResult<()> {
+        let Some(device) = self.store.find_by_public_id(public_id).await? else {
+            return Ok(());
+        };
+        let user_type = user.jwt_subject_type();
+        let user_id = user.jwt_subject_id();
+        let now = self.clock.now_unix();
+        self.store
+            .revoke_links(&device.id, Some((user_type, &user_id)), now)
+            .await?;
+        let sessions = self
+            .sessions
+            .revoke_device_sessions(user_type, &user_id, &public_id.to_string(), None, now)
+            .await?;
+        for session_id in sessions {
+            self.events
+                .dispatch(SpJwtEvent::SessionRevoked { session_id });
+        }
+        self.events.dispatch(SpJwtEvent::DeviceRevoked {
+            device_id: public_id,
+            user: Some((user_type.to_owned(), user_id)),
+        });
+        Ok(())
+    }
+
+    /// Revokes the device itself: the row first (no more exchanges), then its own sessions,
+    /// every session started on it and its links. A retry after a partial failure finishes the
+    /// sweep. An unknown device is `Ok(())` and emits nothing.
+    pub async fn revoke(&self, public_id: Uuid) -> SpJwtResult<()> {
+        let Some(device) = self.store.find_by_public_id(public_id).await? else {
+            return Ok(());
+        };
+        self.store.revoke(&device.id, self.clock.now_unix()).await?;
+        self.tokens
+            .revoke_all_for_subject(DEVICE_SUBJECT_TYPE, &device.id, None)
+            .await?;
+        self.tokens.revoke_device(&public_id.to_string()).await?;
+        self.store
+            .revoke_links(&device.id, None, self.clock.now_unix())
+            .await?;
+        self.events.dispatch(SpJwtEvent::DeviceRevoked {
+            device_id: public_id,
+            user: None,
+        });
+        Ok(())
     }
 }

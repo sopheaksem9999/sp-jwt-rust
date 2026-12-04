@@ -328,6 +328,23 @@ impl TokenService {
     }
 }
 
+impl TokenService {
+    /// Whether the access row behind an already authenticated principal is still live and
+    /// belongs to that principal (same id, session, subject type and id). Used where a later
+    /// step must not trust a principal read earlier (a revoke in between must win).
+    pub async fn principal_is_live(&self, principal: &JwtPrincipal) -> SpJwtResult<bool> {
+        let Some(row) = self.store.find_access(principal.token_id).await? else {
+            return Ok(false);
+        };
+        let now = self.clock.now_unix();
+        Ok(row.revoked_at.is_none()
+            && now <= row.expires_at.saturating_add(self.settings.skew)
+            && row.session_id == principal.session_id
+            && row.user_id == principal.subject_id
+            && row.user_type == principal.subject_type)
+    }
+}
+
 impl AccessTokenAuthenticator for TokenService {
     fn authenticate<'a>(&'a self, bearer: &'a str) -> BoxFuture<'a, SpJwtResult<JwtPrincipal>> {
         Box::pin(async move {

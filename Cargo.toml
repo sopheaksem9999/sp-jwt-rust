@@ -262,3 +262,7 @@ required-features = ["devices"]
 [[test]]
 name = "device_service"
 required-features = ["devices"]
+
+[[test]]
+name = "device_upgrade_revoke"
+required-features = ["devices"]
