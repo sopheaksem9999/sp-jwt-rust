@@ -72,6 +72,10 @@ aes-gcm = { version = "0.10", optional = true }
 ipnet = { version = "2", optional = true }
 url = { version = "2", optional = true }
 
+# O_NOFOLLOW/umask for the console's safe file writer and its tests.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [dev-dependencies]
 sp-jwt-rust = { path = ".", default-features = false, features = ["testing"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "time", "test-util"] }

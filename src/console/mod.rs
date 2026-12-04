@@ -8,12 +8,19 @@ use laravel::container::Inject;
 use crate::config::AppEnv;
 use crate::provider::SpJwtServices;
 
+pub mod env_file;
+pub mod fs;
 #[cfg(feature = "jwks")]
 mod jwks;
 mod keys;
 pub mod validate;
 
 use validate::{BoundServices, ValidationContext, validation_report};
+
+/// The application's root directory (`APP_BASE_PATH`, default `.`): the only place the file
+/// commands (`keys`, `install`, `setup`, `agent`, `boost`) write to.
+#[derive(Debug, Clone)]
+pub struct ProjectRoot(pub std::path::PathBuf);
 
 pub fn register_commands(commands: &mut Commands) {
     commands.add::<Validate>();
@@ -46,20 +53,26 @@ impl Validate {
             store_kind: services.config.store,
             bound: &bound,
         });
-        if self.json {
-            console.line(report.to_json().to_string());
-        } else {
-            console.info("Validating the sp-jwt-rust setup...");
-            for w in &report.warnings {
-                console.warn(format!("{}: {}", w.key, w.message));
-            }
-            for e in &report.errors {
-                console.error(format!("{}: {}", e.key, e.message));
-            }
-            if report.is_ok() {
-                console.line("[ok] configuration is valid");
-            }
-        }
+        print_report(console, &report, self.json);
         Ok(u8::from(!report.is_ok()))
+    }
+}
+
+/// Prints a validation report: JSON on stdout with `json`, else warnings and errors on stderr
+/// and the verdict on stdout. Messages name config keys only.
+pub(crate) fn print_report(console: &mut Console, report: &validate::ValidationReport, json: bool) {
+    if json {
+        console.line(report.to_json().to_string());
+        return;
+    }
+    console.info("Validating the sp-jwt-rust setup...");
+    for w in &report.warnings {
+        console.warn(format!("{}: {}", w.key, w.message));
+    }
+    for e in &report.errors {
+        console.error(format!("{}: {}", e.key, e.message));
+    }
+    if report.is_ok() {
+        console.line("[ok] configuration is valid");
     }
 }

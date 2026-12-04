@@ -1100,6 +1100,12 @@ impl ServiceProvider for SpJwtRustServiceProvider {
             });
         }
         app.instance_as(services.clone());
+        app.instance(crate::console::ProjectRoot(
+            app.config()
+                .section::<laravel::config::app::App>()
+                .base_path
+                .clone(),
+        ));
         app.instance(env);
         app.instance(bound);
         let guard = JwtGuard::new(services);

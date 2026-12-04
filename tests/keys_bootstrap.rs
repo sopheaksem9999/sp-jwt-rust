@@ -20,8 +20,16 @@ fn invoked(args: &[&str]) -> Vec<OsString> {
     args.iter().map(OsString::from).collect()
 }
 
+fn fresh_root() -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("spjwt-fresh-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir.canonicalize().unwrap()
+}
+
 fn fresh_keys() -> Application {
-    bare(SpJwtRustServiceProvider::new().with_invocation(invoked(&["app", "sp-jwt:keys"]))).create()
+    bare(SpJwtRustServiceProvider::new().with_invocation(invoked(&["app", "sp-jwt:keys"])))
+        .with_env("APP_BASE_PATH", fresh_root().to_string_lossy().into_owned())
+        .create()
 }
 
 fn fresh_validate() -> Application {
@@ -44,16 +52,13 @@ fn fresh_default() -> Application {
 
 #[laravel::test(app = fresh_keys)]
 async fn keys_command_runs_with_an_empty_environment(app: Application) {
-    let dir = std::env::temp_dir().join(format!("spjwt-fresh-{}", std::process::id()));
-    std::fs::remove_dir_all(&dir).ok();
-    app.command(&format!(
-        "sp-jwt:keys --kid=fresh-1 --path={}",
-        dir.display()
-    ))
-    .await
-    .assert_successful()
-    .assert_output_contains("SP_JWT_ACTIVE_KID=fresh-1");
-    assert!(dir.join("jwt-private-fresh-1.key").exists());
+    let dir = fresh_root();
+    std::fs::remove_dir_all(dir.join("storage")).ok();
+    app.command("sp-jwt:keys --generate --kid=fresh-1")
+        .await
+        .assert_successful()
+        .assert_output_contains("SP_JWT_ACTIVE_KID=fresh-1");
+    assert!(dir.join("storage/jwt-private-fresh-1.key").exists());
     std::fs::remove_dir_all(&dir).ok();
 }
 
