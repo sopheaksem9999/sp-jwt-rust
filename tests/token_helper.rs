@@ -109,7 +109,37 @@ fn refuses_to_construct_in_production() {
         assert!(matches!(err, SpJwtError::Config(_)), "{name}: {err:?}");
         assert!(err.to_string().contains("production"));
     }
-    for name in ["local", "testing", "staging", "dev", ""] {
+    // an allow-list: every other spelling refuses, not only the two production names
+    for name in [
+        "live",
+        "prd",
+        "prod-eu",
+        "production-1",
+        "pro\u{200b}duction",
+        "ｐroduction",
+        "staging",
+        "stage",
+        "",
+        "   ",
+        "locall",
+    ] {
+        let err = JwtTokenTestHelper::new(
+            r.tokens.clone(),
+            &r.cfg,
+            &AppEnv::new(name, true),
+            r.clock.clone(),
+        )
+        .unwrap_err();
+        assert!(matches!(err, SpJwtError::Config(_)), "{name:?}: {err:?}");
+    }
+    for name in [
+        "local",
+        "testing",
+        "dev",
+        "development",
+        " Testing ",
+        "LOCAL",
+    ] {
         JwtTokenTestHelper::new(
             r.tokens.clone(),
             &r.cfg,
@@ -472,5 +502,9 @@ fn helper_is_unavailable_without_the_testing_feature() {
         .expect("default features");
     assert!(!default.contains("testing"), "{default}");
     let helper = include_str!("../src/testing/token_helper.rs");
-    assert!(helper.contains("is_production()"));
+    assert!(helper.contains("allows_test_mode()"));
+    assert!(
+        !helper.contains("is_production()"),
+        "an allow-list, not a deny-list"
+    );
 }

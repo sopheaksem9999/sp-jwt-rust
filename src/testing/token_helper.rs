@@ -4,7 +4,7 @@
 //! reserved claims are refused, the rows are stored. A token that passes in a test therefore
 //! passes real verification, and an "expired", "tampered" or "compromised" token is refused by
 //! the real validator, not by a stub. The helper is behind the `testing` feature and refuses to
-//! be constructed when the runtime environment is `production`.
+//! be constructed unless the runtime environment is on the test allow-list.
 
 use std::sync::Arc;
 
@@ -74,16 +74,17 @@ impl JwtTokenTestHelper {
     /// `tokens` and `clock` are the host's own: the token service must run on this very
     /// `FixedClock` (`SpJwtRustServiceProvider::with_clock`), otherwise advancing it for
     /// `expired_token` would test nothing, so any other clock is a `Config` error. `env` is the
-    /// application's environment (`AppEnv::from_config`); `production` is refused.
+    /// application's environment (`AppEnv::from_config`); only `local`, `testing`, `dev` and `development` are accepted (an allow-list, `AppEnv::allows_test_mode`).
     pub fn new(
         tokens: Arc<TokenService>,
         config: &SpJwtConfig,
         env: &AppEnv,
         clock: Arc<FixedClock>,
     ) -> SpJwtResult<Self> {
-        if env.is_production() {
+        if !env.allows_test_mode() {
             return Err(SpJwtError::Config(
-                "JwtTokenTestHelper is test-only and refuses to run when APP_ENV is production"
+                "JwtTokenTestHelper is test-only: it runs only when APP_ENV is local, testing, dev \
+                 or development (never production, live or an unset environment)"
                     .into(),
             ));
         }
