@@ -283,9 +283,14 @@ pub(crate) fn write_secret_pair_with(
     }
     // What the first file held, to put back if the second rename fails.
     let previous = if a.exists {
-        use std::os::unix::fs::PermissionsExt;
         let bytes = std::fs::read(&a.dest).map_err(io)?;
-        let mode = std::fs::metadata(&a.dest).map_err(io)?.permissions().mode() & 0o777;
+        #[cfg(unix)]
+        let mode = {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::metadata(&a.dest).map_err(io)?.permissions().mode() & 0o777
+        };
+        #[cfg(not(unix))]
+        let mode = first.mode;
         Some((bytes, mode))
     } else {
         None
