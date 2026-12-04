@@ -39,7 +39,7 @@ use crate::modules::mfa::{
     SqlMfaStore, SqlTotpStore, TotpFactorBroker, TotpStore, TotpStoreLookup,
 };
 #[cfg(feature = "oauth-server")]
-use crate::modules::oauth::{MemoryOAuthStore, OAuthServerService, OAuthStores};
+use crate::modules::oauth::{MemoryOAuthStore, OAuthServerService, OAuthStores, SqlOAuthStore};
 #[cfg(any(feature = "mfa", feature = "first-factor-otp"))]
 use crate::modules::otp::{OtpChannelSender, OtpDeliveryAwareSender, OtpSenders};
 #[cfg(feature = "sessions")]
@@ -817,8 +817,9 @@ impl ServiceProvider for SpJwtRustServiceProvider {
                                     MemoryOAuthStore::default(),
                                 )))
                             }
-                            // the SQL store is bound by Task 9
-                            (None, StoreKind::Database) => None,
+                            (None, StoreKind::Database) => {
+                                Some(OAuthStores::from_single(Arc::new(SqlOAuthStore::new(None))))
+                            }
                         };
                     if let Some(stores) = stores {
                         let limits: Arc<dyn RateLimitStore> = self

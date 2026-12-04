@@ -1,7 +1,6 @@
 //! The optional OAuth 2.0 authorization server (`oauth-server`): typed RFC 6749 errors, request
 //! parsing, client authentication, storage traits, opaque tokens and the grant handlers.
 
-
 mod client_auth;
 mod clients;
 mod consents;
