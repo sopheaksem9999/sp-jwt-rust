@@ -196,6 +196,43 @@ pub enum SpJwtEvent {
         subject_id: String,
         session_id: Uuid,
     },
+    OAuthClientCreated {
+        client_id: Uuid,
+    },
+    OAuthClientRevoked {
+        client_id: Uuid,
+    },
+    OAuthClientSecretRotated {
+        client_id: Uuid,
+    },
+    OAuthAuthorizationApproved {
+        client_id: Uuid,
+        subject_type: String,
+        subject_id: String,
+        code_id: Uuid,
+    },
+    /// `user` is the `(subject_type, subject_id)` that denied, when known.
+    OAuthAuthorizationDenied {
+        client_id: Uuid,
+        user: Option<(String, String)>,
+    },
+    OAuthConsentRevoked {
+        client_id: Uuid,
+        subject_type: String,
+        subject_id: String,
+    },
+    /// `user` is absent for a machine token (`client_credentials`).
+    OAuthTokenIssued {
+        client_id: Uuid,
+        access_token_id: Uuid,
+        grant_type: String,
+        user: Option<(String, String)>,
+    },
+    /// A client revoked a token of its own: `token_id` is the row id (never the token).
+    OAuthTokenRevoked {
+        client_id: Uuid,
+        token_id: Uuid,
+    },
 }
 
 /// Where events go. Dispatch is synchronous and must not fail: a sink that cannot deliver
@@ -256,6 +293,14 @@ impl SpJwtEvent {
             Self::DeviceRegistered { .. } => "DeviceRegistered",
             Self::DeviceRevoked { .. } => "DeviceRevoked",
             Self::DeviceUpgradedToUser { .. } => "DeviceUpgradedToUser",
+            Self::OAuthClientCreated { .. } => "OAuthClientCreated",
+            Self::OAuthClientRevoked { .. } => "OAuthClientRevoked",
+            Self::OAuthClientSecretRotated { .. } => "OAuthClientSecretRotated",
+            Self::OAuthAuthorizationApproved { .. } => "OAuthAuthorizationApproved",
+            Self::OAuthAuthorizationDenied { .. } => "OAuthAuthorizationDenied",
+            Self::OAuthConsentRevoked { .. } => "OAuthConsentRevoked",
+            Self::OAuthTokenIssued { .. } => "OAuthTokenIssued",
+            Self::OAuthTokenRevoked { .. } => "OAuthTokenRevoked",
         }
     }
 }

@@ -119,3 +119,5 @@ pub fn consent_row(n: u128, client: u128, user: &str) -> OAuthConsentRecord {
         revoked_at: None,
     }
 }
+
+pub mod rig;
