@@ -15,7 +15,7 @@ use rand::Rng;
 
 use super::ProjectRoot;
 use super::env_file::EnvFile;
-use super::fs::{FsError, write_new_secret_file};
+use super::fs::{FsError, PairFile, write_secret_pair};
 use crate::config::AppEnv;
 use crate::provider::SpJwtServices;
 use crate::secret::Secret;
@@ -242,32 +242,22 @@ pub(super) fn generate_keys(
         console.error("Unable to generate the key pair.");
         return Err(1);
     };
-    let private_path = match write_new_secret_file(
+    let (private_path, public_path) = match write_secret_pair(
         &root.0,
-        &private_rel,
-        pair.private_pem.expose().as_bytes(),
-        0o600,
+        &PairFile {
+            rel: &private_rel,
+            bytes: pair.private_pem.expose().as_bytes(),
+            mode: 0o600,
+        },
+        &PairFile {
+            rel: &public_rel,
+            bytes: pair.public_pem.as_bytes(),
+            mode: 0o644,
+        },
         options.force,
     ) {
-        Ok(path) => path,
+        Ok(paths) => paths,
         Err(error) => {
-            secret_error(console, error);
-            return Err(1);
-        }
-    };
-    let public_path = match write_new_secret_file(
-        &root.0,
-        &public_rel,
-        pair.public_pem.as_bytes(),
-        0o644,
-        options.force,
-    ) {
-        Ok(path) => path,
-        Err(error) => {
-            if !options.force {
-                // Created by this run (create-only), so removing it is safe.
-                let _ = std::fs::remove_file(&private_path);
-            }
             secret_error(console, error);
             return Err(1);
         }

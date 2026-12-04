@@ -452,3 +452,58 @@ async fn public_key_write_failure_removes_the_private_file_it_created_and_never_
         .assert_failed();
     assert_eq!(rig.read("storage/jwt-private-c-2.key"), "mine");
 }
+
+#[laravel::test]
+async fn force_with_a_refused_public_destination_keeps_both_old_files_byte_identical() {
+    let rig = Rig::new();
+    rig.app
+        .command("sp-jwt:keys --generate --algorithm=ES256 --kid=k1")
+        .await
+        .assert_successful();
+    let (private, public) = (
+        rig.path("storage/jwt-private-k1.key"),
+        rig.path("storage/jwt-public-k1.key"),
+    );
+    let old_private = std::fs::read(&private).unwrap();
+    let old_public = std::fs::read(&public).unwrap();
+    // the public file becomes a symlink to a foreign file
+    let foreign = rig.path("foreign.txt");
+    std::fs::write(&foreign, "foreign").unwrap();
+    std::fs::remove_file(&public).unwrap();
+    std::os::unix::fs::symlink(&foreign, &public).unwrap();
+    let cmd = rig
+        .app
+        .command("sp-jwt:keys --generate --algorithm=ES256 --kid=k1 --force")
+        .await;
+    cmd.assert_failed();
+    assert_eq!(
+        std::fs::read(&private).unwrap(),
+        old_private,
+        "old private key lost"
+    );
+    assert_eq!(std::fs::read_to_string(&foreign).unwrap(), "foreign");
+    assert!(
+        std::fs::symlink_metadata(&public)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    // and a directory in the public slot is refused the same way
+    std::fs::remove_file(&public).unwrap();
+    std::fs::create_dir(&public).unwrap();
+    rig.app
+        .command("sp-jwt:keys --generate --algorithm=ES256 --kid=k1 --force")
+        .await
+        .assert_failed();
+    assert_eq!(std::fs::read(&private).unwrap(), old_private);
+    // restoring the public file lets --force replace both together
+    std::fs::remove_dir(&public).unwrap();
+    std::fs::write(&public, &old_public).unwrap();
+    rig.app
+        .command("sp-jwt:keys --generate --algorithm=ES256 --kid=k1 --force")
+        .await
+        .assert_successful();
+    assert_ne!(std::fs::read(&private).unwrap(), old_private);
+    assert_ne!(std::fs::read(&public).unwrap(), old_public);
+    assert_eq!(mode(&private), 0o600);
+}
