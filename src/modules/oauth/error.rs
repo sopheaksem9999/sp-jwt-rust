@@ -17,6 +17,8 @@ pub enum OAuthError {
     SlowDown,
     ExpiredToken,
     ServerError,
+    /// RFC 6749 4.1.2.1, only on the authorization request.
+    UnsupportedResponseType,
 }
 
 impl OAuthError {
@@ -33,6 +35,7 @@ impl OAuthError {
             Self::SlowDown => "slow_down",
             Self::ExpiredToken => "expired_token",
             Self::ServerError => "server_error",
+            Self::UnsupportedResponseType => "unsupported_response_type",
         }
     }
 
@@ -60,6 +63,7 @@ impl OAuthError {
             Self::SlowDown => "Polling too fast; wait longer between requests.",
             Self::ExpiredToken => "The device code has expired.",
             Self::ServerError => "The server could not process the request.",
+            Self::UnsupportedResponseType => "The response type is not supported.",
         }
     }
 

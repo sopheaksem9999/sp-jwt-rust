@@ -10,6 +10,7 @@ use std::sync::Arc;
 use serde_json::{Map, Value};
 use uuid::Uuid;
 
+mod authorization_code;
 mod client_credentials;
 
 use super::client_auth::ClientCredentials;
@@ -87,8 +88,19 @@ fn client_credentials_grant<'a>(
     Box::pin(s.issue_client_credentials(r, c))
 }
 
+fn authorization_code_grant<'a>(
+    s: &'a OAuthServerService,
+    r: &'a OAuthRequest,
+    c: &'a ClientCredentials,
+) -> BoxFuture<'a, Result<OAuthTokenResponse, OAuthError>> {
+    Box::pin(s.issue_authorization_code_token(r, c))
+}
+
 /// The grants this server speaks, keyed by `grant_type`; later grants add a line each.
-const GRANTS: &[(&str, GrantHandler)] = &[("client_credentials", client_credentials_grant)];
+const GRANTS: &[(&str, GrantHandler)] = &[
+    ("authorization_code", authorization_code_grant),
+    ("client_credentials", client_credentials_grant),
+];
 
 pub(crate) fn server_error(_: SpJwtError) -> OAuthError {
     OAuthError::ServerError
@@ -521,3 +533,8 @@ impl OAuthServerService {
         Ok(())
     }
 }
+
+pub use authorization_code::{
+    AuthorizeError, AuthorizeParams, OAuthAuthorizationCode, OAuthAuthorizationRequest,
+    OAuthConsentContext,
+};

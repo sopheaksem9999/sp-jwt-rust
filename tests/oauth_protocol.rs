@@ -8,7 +8,7 @@ use sp_jwt_rust::modules::oauth::{
     error_response, token_response_headers,
 };
 
-const ALL: [OAuthError; 10] = [
+const ALL: [OAuthError; 11] = [
     OAuthError::InvalidRequest,
     OAuthError::InvalidClient,
     OAuthError::InvalidGrant,
@@ -19,6 +19,7 @@ const ALL: [OAuthError; 10] = [
     OAuthError::SlowDown,
     OAuthError::ExpiredToken,
     OAuthError::ServerError,
+    OAuthError::UnsupportedResponseType,
 ];
 
 fn basic(raw: &[u8]) -> HeaderMap {
@@ -38,7 +39,7 @@ fn form(body: &str) -> OAuthRequest {
 
 #[test]
 fn error_code_status_and_description_table_matches_rfc_6749() {
-    let table: [(OAuthError, &str, u16, &str); 10] = [
+    let table: [(OAuthError, &str, u16, &str); 11] = [
         (
             OAuthError::InvalidRequest,
             "invalid_request",
@@ -96,8 +97,14 @@ fn error_code_status_and_description_table_matches_rfc_6749() {
         (
             OAuthError::ServerError,
             "server_error",
-            400,
+            500,
             "The server could not process the request.",
+        ),
+        (
+            OAuthError::UnsupportedResponseType,
+            "unsupported_response_type",
+            400,
+            "The response type is not supported.",
         ),
     ];
     for (e, code, status, text) in table {

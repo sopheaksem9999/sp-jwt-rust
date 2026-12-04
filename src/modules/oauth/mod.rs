@@ -39,7 +39,10 @@ pub use records::{
     PruneCounts,
 };
 pub use scopes::{MAX_SCOPE_BYTES, MAX_SCOPES, OAuthScopeRepository};
-pub use service::OAuthServerService;
+pub use service::{
+    AuthorizeError, AuthorizeParams, OAuthAuthorizationCode, OAuthAuthorizationRequest,
+    OAuthConsentContext, OAuthServerService,
+};
 pub use store::{
     MemoryOAuthStore, OAuthClientStore, OAuthGrantStore, OAuthSql, OAuthStores, OAuthTokenStore,
     SqlOAuthStore,
