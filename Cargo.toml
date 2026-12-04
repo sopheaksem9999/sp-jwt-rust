@@ -282,3 +282,7 @@ required-features = ["devices"]
 [[test]]
 name = "contract_harness_devices"
 required-features = ["testing", "devices"]
+
+[[test]]
+name = "token_store_device_live"
+required-features = ["devices"]
