@@ -68,9 +68,13 @@ async fn stdio_processes_lines_ignores_malformed_json_with_a_stderr_note_and_end
     );
     let (out, diag) = run(input.as_bytes().to_vec()).await;
     let replies = lines(&out);
-    assert_eq!(replies.len(), 2, "{out}");
+    // ping 1, parse error, batch/array -> invalid request, ping 2 (the notification is silent)
+    assert_eq!(replies.len(), 4, "{out}");
     assert_eq!(replies[0]["id"], 1);
-    assert_eq!(replies[1]["id"], 2);
+    assert_eq!(replies[1]["error"]["code"], -32700);
+    assert_eq!(replies[1]["id"], Value::Null);
+    assert_eq!(replies[2]["error"]["code"], -32600);
+    assert_eq!(replies[3]["id"], 2);
     assert!(diag.contains("malformed"), "{diag}");
     assert!(
         !diag.contains("this is not json"),
@@ -123,13 +127,13 @@ async fn stdout_contains_only_json_rpc_messages_one_per_line() {
     let (out, diag) = run(input.into_bytes()).await;
     assert!(out.ends_with('\n'));
     let replies = lines(&out);
-    assert_eq!(replies.len(), 6);
+    assert_eq!(replies.len(), 7);
     for reply in &replies {
         assert_eq!(reply["jsonrpc"], "2.0");
         assert!(reply.get("result").is_some() || reply.get("error").is_some());
     }
     // pretty-printed JSON inside a tool result must not introduce extra stdout lines
-    assert_eq!(out.lines().count(), 6);
+    assert_eq!(out.lines().count(), 7);
     assert!(!out.contains(TEST_HASH_KEY));
     // the principal is a diagnostic, never protocol output
     assert!(!out.contains(PRINCIPAL));
@@ -176,4 +180,22 @@ async fn command_fails_closed_without_or_with_invalid_principal_before_reading_s
         ],
     );
     rig.app.command(&long).await.assert_failed();
+}
+
+#[tokio::test]
+async fn diagnostics_echo_the_principal_escaped() {
+    let mut out = Vec::new();
+    let mut diag = Vec::new();
+    serve(
+        &server(),
+        "evil\u{202e}id\nFAKE LINE",
+        Cursor::new(Vec::new()),
+        &mut out,
+        &mut diag,
+    )
+    .await
+    .unwrap();
+    let diag = String::from_utf8(diag).unwrap();
+    assert!(!diag.contains('\u{202e}'), "{diag:?}");
+    assert_eq!(diag.lines().count(), 1, "one diagnostic line: {diag:?}");
 }

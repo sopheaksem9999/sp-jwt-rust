@@ -80,6 +80,25 @@ fn principal_rule_matches_sibling() {
     assert!(!valid_principal("a\nb"));
     assert!(!valid_principal("a\0b"));
     assert!(!valid_principal("a\u{7f}b"));
+    // format characters that can hide or reorder text, and an option-looking id
+    for bad in [
+        "a\u{200b}b",
+        "a\u{200c}b",
+        "a\u{200d}b",
+        "a\u{200e}b",
+        "a\u{200f}b",
+        "a\u{202a}b",
+        "a\u{202e}b",
+        "a\u{2066}b",
+        "a\u{2069}b",
+        "a\u{feff}b",
+        "-force",
+        "--force",
+        "-",
+    ] {
+        assert!(!valid_principal(bad), "{bad:?}");
+    }
+    assert!(valid_principal("a-b"));
 }
 
 #[tokio::test]
@@ -296,14 +315,27 @@ async fn unknown_tool_unknown_method_missing_method_and_non_object_arguments_ret
         .await;
         assert_eq!(r["error"]["code"], -32602, "{params}");
     }
-    // unknown tool is a tool error, not a protocol error
+    // an unknown tool is invalid params, and its name is never echoed
     let r = call(
         &s,
         json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"delete_everything"}}),
     )
     .await;
-    assert_eq!(r["result"]["isError"], true);
-    assert!(tool_text(&r).contains("Unknown tool"));
+    assert_eq!(r["error"]["code"], -32602);
+    assert!(!r.to_string().contains("delete_everything"));
+    // "arguments": null is the same as no arguments
+    let r = call(
+        &s,
+        json!({"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"ping_nothing_null","arguments":null}}),
+    )
+    .await;
+    assert_eq!(r["error"]["code"], -32602);
+    let r = call(
+        &s,
+        json!({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"config","arguments":null}}),
+    )
+    .await;
+    assert_eq!(r["result"]["isError"], false);
 }
 
 #[tokio::test]
@@ -322,8 +354,8 @@ async fn tool_names_with_path_or_shell_text_are_unknown_tools() {
             json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name}}),
         )
         .await;
-        assert_eq!(r["result"]["isError"], true, "{name:?}");
-        assert!(tool_text(&r).contains("Unknown tool"), "{name:?}");
+        assert_eq!(r["error"]["code"], -32602, "{name:?}");
+        assert!(!r.to_string().contains("rm -rf"), "{name:?}");
     }
 }
 
@@ -375,4 +407,36 @@ async fn tools_reject_any_argument_the_schema_does_not_declare() {
         assert_eq!(r["error"]["code"], -32602, "{name}");
         assert!(!r.to_string().contains("/etc/passwd"));
     }
+}
+
+#[tokio::test]
+async fn a_message_without_an_id_is_a_notification_and_gets_no_reply_for_any_method() {
+    let s = server();
+    for message in [
+        json!({"jsonrpc":"2.0","method":"tools/list"}),
+        json!({"jsonrpc":"2.0","method":"ping"}),
+        json!({"jsonrpc":"2.0","method":"initialize","params":{}}),
+        json!({"jsonrpc":"2.0","method":"tools/call","params":{"name":"config"}}),
+        json!({"jsonrpc":"2.0","method":"nope"}),
+        json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+    ] {
+        assert!(s.handle(message.clone()).await.is_none(), "{message}");
+    }
+    // an explicit null id is still a request
+    assert!(
+        s.handle(json!({"jsonrpc":"2.0","id":null,"method":"ping"}))
+            .await
+            .is_some()
+    );
+    // a missing method is an invalid request, answered with a null id
+    let r = call(&s, json!({"jsonrpc":"2.0"})).await;
+    assert_eq!(r["error"]["code"], -32600);
+    assert_eq!(r["id"], Value::Null);
+}
+
+#[tokio::test]
+async fn a_batch_array_gets_one_invalid_request_reply() {
+    let r = call(&server(), json!([{"jsonrpc":"2.0","id":1,"method":"ping"}])).await;
+    assert_eq!(r["error"]["code"], -32600);
+    assert_eq!(r["id"], Value::Null);
 }

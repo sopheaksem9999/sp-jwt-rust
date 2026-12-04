@@ -25,15 +25,28 @@ pub const PROTOCOL_VERSIONS: &[&str] = &["2024-11-05"];
 pub const MAX_LINE_BYTES: usize = 65_536;
 
 const METHOD_NOT_FOUND: i64 = -32601;
+const PARSE_ERROR: i64 = -32700;
 const INVALID_REQUEST: i64 = -32600;
 const INVALID_PARAMS: i64 = -32602;
 
-/// A principal id the operator may state: 1-128 characters, none whitespace or control. It is
-/// not trimmed: `" id"` is refused rather than silently corrected.
+/// Characters that are not control characters but can hide or reorder text in a log line:
+/// zero-width and directional marks (U+200B-U+200F), embeddings and overrides
+/// (U+202A-U+202E), isolates (U+2066-U+2069) and the byte order mark (U+FEFF).
+fn is_invisible_format(c: char) -> bool {
+    matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}')
+}
+
+/// A principal id the operator may state: 1-128 characters, none whitespace, control or
+/// invisible format characters, and not starting with `-` (it would read as an option when
+/// the id is passed on a command line). It is not trimmed: `" id"` is refused rather than
+/// silently corrected.
 pub fn valid_principal(id: &str) -> bool {
     !id.is_empty()
+        && !id.starts_with('-')
         && id.chars().count() <= 128
-        && id.chars().all(|c| !c.is_whitespace() && !c.is_control())
+        && id
+            .chars()
+            .all(|c| !c.is_whitespace() && !c.is_control() && !is_invisible_format(c))
 }
 
 /// The settings the `config` tool shows. Built field by field from [`SpJwtConfig`]; every
@@ -177,6 +190,7 @@ impl McpServer {
                 "Invalid request: expected an object.",
             ));
         };
+        let has_id = object.contains_key("id");
         let id = object.get("id").cloned().unwrap_or(Value::Null);
         if !matches!(id, Value::Null | Value::String(_) | Value::Number(_)) {
             return Some(error_response(
@@ -192,7 +206,8 @@ impl McpServer {
                 "Invalid request: missing method.",
             ));
         };
-        if method.starts_with("notifications/") {
+        // A message without an id is a notification: it is never answered.
+        if !has_id || method.starts_with("notifications/") {
             return None;
         }
         Some(match method {
@@ -232,7 +247,7 @@ impl McpServer {
         };
         let empty = Map::new();
         let arguments = match params.get("arguments") {
-            None => &empty,
+            None | Some(Value::Null) => &empty,
             Some(Value::Object(map)) => map,
             Some(_) => {
                 return error_response(
@@ -265,7 +280,7 @@ impl McpServer {
                 Err(_) => tool_result(id, "The configuration is unavailable.".to_owned(), true),
             },
             // The name is never echoed: it is attacker-controlled text.
-            _ => tool_result(id, "Unknown tool.".to_owned(), true),
+            _ => error_response(id, INVALID_PARAMS, "Invalid params: unknown tool."),
         }
     }
 }
@@ -325,7 +340,10 @@ where
 {
     note(
         &mut diagnostics,
-        &format!("serving read-only tools as principal {principal}"),
+        &format!(
+            "serving read-only tools as principal {}",
+            principal.escape_debug()
+        ),
     );
     let (tx, mut rx) = tokio::sync::mpsc::channel::<std::io::Result<Line>>(1);
     std::thread::spawn(move || {
@@ -363,10 +381,11 @@ where
                     continue;
                 }
                 match serde_json::from_slice::<Value>(trimmed) {
-                    Ok(message) if message.is_object() => server.handle(message).await,
-                    _ => {
+                    // A non-object (a batch array, a scalar) is answered -32600 by `handle`.
+                    Ok(message) => server.handle(message).await,
+                    Err(_) => {
                         note(&mut diagnostics, "ignored a malformed message");
-                        continue;
+                        Some(error_response(&Value::Null, PARSE_ERROR, "Parse error"))
                     }
                 }
             }

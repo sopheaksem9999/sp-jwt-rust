@@ -145,6 +145,9 @@ async fn boost_refuses_symlinked_mcp_json_and_invalid_principal_or_command_with_
     );
     for args in [
         "--principal=",
+        "--principal=--force",
+        "--principal=-x",
+        "--command=-x",
         "--principal='a b'",
         "--command=",
         "--command='my bin'",
