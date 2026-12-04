@@ -3,8 +3,8 @@ use std::sync::{Mutex, MutexGuard};
 
 use uuid::Uuid;
 
-use super::TokenStore;
 use super::records::{AccessTokenRecord, IssuedRows, RefreshTokenRecord, RotateOutcome};
+use super::{PruneParams, PruneReport, TokenStore};
 use crate::error::{BoxFuture, SpJwtError, SpJwtResult};
 
 const DEFAULT_MAX_ROWS: usize = 100_000;
@@ -53,6 +53,55 @@ impl State {
             .insert(access.session_id);
         self.access.insert(access.id, access);
         self.refresh.insert(refresh.id, refresh);
+    }
+
+    /// Removes one refresh row and keeps the session and subject indexes consistent.
+    fn drop_refresh(&mut self, id: Uuid) {
+        let Some(row) = self.refresh.remove(&id) else {
+            return;
+        };
+        if let Some((_, refresh_ids)) = self.sessions.get_mut(&row.session_id) {
+            refresh_ids.retain(|r| *r != id);
+        }
+        self.forget_session_if_empty(row.session_id, row.user_type, row.user_id);
+    }
+
+    /// Removes one access row and, as the foreign key does, the refresh rows that point to it.
+    fn drop_access(&mut self, id: Uuid) {
+        let children: Vec<Uuid> = self
+            .refresh
+            .values()
+            .filter(|r| r.access_token_id == id)
+            .map(|r| r.id)
+            .collect();
+        for child in children {
+            self.drop_refresh(child);
+        }
+        let Some(row) = self.access.remove(&id) else {
+            return;
+        };
+        if let Some((access_ids, _)) = self.sessions.get_mut(&row.session_id) {
+            access_ids.retain(|a| *a != id);
+        }
+        self.forget_session_if_empty(row.session_id, row.user_type, row.user_id);
+    }
+
+    fn forget_session_if_empty(&mut self, session: Uuid, user_type: String, user_id: String) {
+        let empty = self
+            .sessions
+            .get(&session)
+            .is_some_and(|(a, r)| a.is_empty() && r.is_empty());
+        if !empty {
+            return;
+        }
+        self.sessions.remove(&session);
+        let key = (user_type, user_id);
+        if let Some(set) = self.subjects.get_mut(&key) {
+            set.remove(&session);
+            if set.is_empty() {
+                self.subjects.remove(&key);
+            }
+        }
     }
 
     /// Revokes the live rows of a session that belong to the subject (when given).
@@ -261,6 +310,60 @@ impl TokenStore for MemoryTokenStore {
                 }
             }
             Ok(revoked)
+        })
+    }
+
+    fn prune_expired<'a>(&'a self, params: PruneParams) -> BoxFuture<'a, SpJwtResult<PruneReport>> {
+        Box::pin(async move {
+            let mut state = self.lock()?;
+            let stale = |expires: i64, revoked: Option<i64>| {
+                expires < params.expired_before
+                    || revoked.is_some_and(|at| at < params.revoked_before)
+            };
+            let chunk = params.chunk as usize;
+            let mut refresh: Vec<(i64, Uuid)> = state
+                .refresh
+                .values()
+                .filter(|r| stale(r.expires_at, r.revoked_at))
+                .map(|r| (r.expires_at, r.id))
+                .collect();
+            refresh.sort_unstable();
+            if !params.dry_run {
+                refresh.truncate(chunk);
+                for (_, id) in &refresh {
+                    state.drop_refresh(*id);
+                }
+            }
+            // A real run deletes an access row only when no refresh row points at it any more
+            // (nothing is cascaded unseen); a dry run counts the rows that will qualify once
+            // the stale refresh rows are gone: those without a refresh row that is not stale.
+            let protected: HashSet<Uuid> = if params.dry_run {
+                state
+                    .refresh
+                    .values()
+                    .filter(|r| !stale(r.expires_at, r.revoked_at))
+                    .map(|r| r.access_token_id)
+                    .collect()
+            } else {
+                state.refresh.values().map(|r| r.access_token_id).collect()
+            };
+            let mut access: Vec<(i64, Uuid)> = state
+                .access
+                .values()
+                .filter(|a| stale(a.expires_at, a.revoked_at) && !protected.contains(&a.id))
+                .map(|a| (a.expires_at, a.id))
+                .collect();
+            access.sort_unstable();
+            if !params.dry_run {
+                access.truncate(chunk);
+                for (_, id) in &access {
+                    state.drop_access(*id);
+                }
+            }
+            Ok(PruneReport {
+                refresh: refresh.len() as u64,
+                access: access.len() as u64,
+            })
         })
     }
 

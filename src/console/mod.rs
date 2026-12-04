@@ -8,12 +8,16 @@ use laravel::container::Inject;
 use crate::config::AppEnv;
 use crate::provider::SpJwtServices;
 
+pub mod batch;
 pub mod env_file;
 pub mod fs;
 mod install;
 #[cfg(feature = "jwks")]
 mod jwks;
 mod keys;
+mod prune;
+#[cfg(feature = "devices")]
+mod prune_devices;
 mod setup;
 pub mod validate;
 
@@ -29,6 +33,9 @@ pub fn register_commands(commands: &mut Commands) {
     commands.add::<keys::Keys>();
     commands.add::<install::Install>();
     commands.add::<setup::Setup>();
+    commands.add::<prune::Prune>();
+    #[cfg(feature = "devices")]
+    commands.add::<prune_devices::PruneDevices>();
     #[cfg(feature = "jwks")]
     commands.add::<jwks::Jwks>();
 }

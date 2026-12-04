@@ -7,6 +7,7 @@
 
 mod device;
 mod dialect;
+mod prune;
 mod rotate;
 mod rows;
 #[cfg(feature = "sessions")]
@@ -31,6 +32,7 @@ use uuid::Uuid;
 
 pub use device::{DeleteSql, DeviceSql};
 pub use dialect::Dialect;
+pub use prune::PruneSql;
 pub use rotate::RotateSql;
 #[cfg(any(
     feature = "mfa",
@@ -48,7 +50,10 @@ use self::rows::{
     ACCESS, REFRESH, access_from_row, bind_access, bind_refresh, insert_access, insert_refresh,
     refresh_from_row, select_access, select_refresh,
 };
-use super::{AccessTokenRecord, IssuedRows, RefreshTokenRecord, RotateOutcome, TokenStore};
+use super::{
+    AccessTokenRecord, IssuedRows, PruneParams, PruneReport, RefreshTokenRecord, RotateOutcome,
+    TokenStore,
+};
 use crate::error::{BoxFuture, SpJwtError, SpJwtResult};
 
 /// Retries of a transaction cancelled by a deadlock, serialization failure or SQLite `BUSY`.
@@ -144,6 +149,11 @@ impl SqlTokenStore {
     /// The hard-delete statements for `count` subject ids, rendered for `dialect`.
     pub fn render_delete_for_subjects(dialect: Dialect, count: usize) -> DeleteSql {
         DeleteSql::render(dialect, count)
+    }
+
+    /// The retention statements, rendered for `dialect` (tests, diagnostics).
+    pub fn render_prune_sql(dialect: Dialect) -> PruneSql {
+        PruneSql::render(dialect)
     }
 
     /// The statements of one rotation, rendered for `dialect` (tests, diagnostics).
@@ -418,5 +428,9 @@ impl TokenStore for SqlTokenStore {
         user_ids: &'a [String],
     ) -> BoxFuture<'a, SpJwtResult<u64>> {
         Box::pin(self.delete_subject_rows(user_type, user_ids))
+    }
+
+    fn prune_expired<'a>(&'a self, params: PruneParams) -> BoxFuture<'a, SpJwtResult<PruneReport>> {
+        Box::pin(self.prune_rows(params))
     }
 }

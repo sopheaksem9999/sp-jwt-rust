@@ -357,3 +357,12 @@ required-features = ["external-identities"]
 [[test]]
 name = "token_helper_modules"
 required-features = ["devices", "api-keys"]
+
+# SPAPI-48b (console commands, MCP server).
+[[test]]
+name = "console_prune_devices"
+required-features = ["devices"]
+
+[[test]]
+name = "console_prune_oauth"
+required-features = ["oauth-server"]

@@ -16,6 +16,30 @@ use uuid::Uuid;
 
 use crate::error::{BoxFuture, SpJwtError, SpJwtResult};
 
+/// The error text of a store that does not implement [`TokenStore::prune_expired`].
+pub(crate) const PRUNE_UNSUPPORTED: &str = "prune is not implemented by this store";
+
+/// What one [`TokenStore::prune_expired`] call may delete. A row is stale when its `expires_at`
+/// is before `expired_before`, or it is revoked and `revoked_at` is before `revoked_before`
+/// (unix seconds, from the caller's clock).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PruneParams {
+    pub expired_before: i64,
+    pub revoked_before: i64,
+    /// At most this many refresh rows and this many access rows per call (1..=10000 is what the
+    /// console accepts); ignored by a dry run, which counts everything.
+    pub chunk: u32,
+    /// Count only: nothing is deleted.
+    pub dry_run: bool,
+}
+
+/// Rows deleted (or, for a dry run, that would be deleted) by one prune call.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PruneReport {
+    pub refresh: u64,
+    pub access: u64,
+}
+
 /// Access and refresh token rows (PHP `sp_jwt_access_tokens` / `sp_jwt_refresh_tokens`).
 /// Timestamps are unix seconds supplied by the caller's `Clock`; revoked rows are kept.
 pub trait TokenStore: Send + Sync {
@@ -72,6 +96,23 @@ pub trait TokenStore: Send + Sync {
         _now: i64,
     ) -> BoxFuture<'a, SpJwtResult<Vec<Uuid>>> {
         Box::pin(async { Err(SpJwtError::Store("unsupported".into())) })
+    }
+
+    /// One retention batch: deletes up to `chunk` stale refresh rows first, then up to `chunk`
+    /// stale access rows that have no refresh row left that is not itself stale (so a live
+    /// refresh token, and a refresh row inside its retention window, keep their access row);
+    /// a dry run only counts. The default is an error, **not** a silent no-op: a prune that
+    /// reports success while deleting nothing is a lie, so a store that cannot prune says so and
+    /// `sp-jwt:prune` refuses.
+    fn prune_expired<'a>(
+        &'a self,
+        _params: PruneParams,
+    ) -> BoxFuture<'a, SpJwtResult<PruneReport>> {
+        Box::pin(async {
+            Err(SpJwtError::Store(
+                "prune is not implemented by this store".into(),
+            ))
+        })
     }
 
     /// Hard-deletes the refresh rows, then the access rows, of the given subjects of one type;
