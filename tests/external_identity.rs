@@ -146,6 +146,40 @@ async fn encryption_on_without_a_cipher_is_crypto_error_and_writes_nothing() {
         .unwrap();
 }
 
+/// A cipher that hands the plaintext straight back (or nothing) is a broken cipher.
+struct EchoCipher(bool);
+
+impl ProviderTokenCipher for EchoCipher {
+    fn encrypt(&self, plaintext: &str) -> SpJwtResult<String> {
+        Ok(if self.0 {
+            String::new()
+        } else {
+            plaintext.to_owned()
+        })
+    }
+    fn decrypt(&self, ciphertext: &str) -> SpJwtResult<String> {
+        Ok(ciphertext.to_owned())
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cipher_that_returns_plaintext_or_nothing_is_refused() {
+    for empty in [false, true] {
+        let r = rig_with(
+            &cfg(true, true),
+            memory(),
+            Some(Arc::new(EchoCipher(empty))),
+        );
+        let err = r
+            .service
+            .store(identity("github", "gh-echo"), None)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, SpJwtError::Crypto(_)));
+        assert!(r.store.find("github", "gh-echo").await.unwrap().is_none());
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn cipher_failure_writes_nothing_and_never_falls_back_to_plaintext() {
     let r = rig_with(&cfg(true, true), memory(), Some(Arc::new(FailingCipher)));
@@ -231,6 +265,13 @@ async fn provider_tokens_read_fails_closed() {
             "{stored}"
         );
     }
+    // an envelope that carries anything beside `enc` is refused, never half-trusted
+    let valid = cipher.encrypt("{\"a\":1}").unwrap();
+    rec.set_stored_provider_tokens(Some(json!({"enc": valid, "access_token": "plain"})));
+    assert!(matches!(
+        rec.provider_tokens(&*cipher),
+        Err(SpJwtError::Crypto(_))
+    ));
     // a wrong key
     let other = AppKeyCipher::new(
         laravel::crypt::Encrypter::new(
