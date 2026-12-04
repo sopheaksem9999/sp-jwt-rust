@@ -135,6 +135,13 @@ impl TokenContext {
         })
     }
 
+    /// The checks every issued context passes: no reserved claim names, bounded valid scopes.
+    /// Run on a context a hook returned.
+    pub(crate) fn revalidate(&self) -> SpJwtResult<()> {
+        validate_claims(&self.claims)?;
+        validate_scopes(&self.scopes)
+    }
+
     #[must_use]
     pub fn with_scopes(mut self, scopes: Vec<String>) -> Self {
         self.scopes = scopes;

@@ -21,6 +21,7 @@ use crate::contracts::{
 use crate::error::{BoxFuture, SpJwtError, SpJwtResult};
 use crate::events::{EventSink, SpJwtEvent};
 use crate::guards::AccessTokenAuthenticator;
+use crate::hooks::HookRegistry;
 use crate::secret::Secret;
 use crate::security::{SecretHasher, to_hex};
 use crate::store::{AccessTokenRecord, IssuedRows, RefreshTokenRecord, RotateOutcome, TokenStore};
@@ -66,6 +67,7 @@ pub struct TokenService {
     pub(crate) validators: Vec<Arc<dyn TokenContextValidator>>,
     pub(crate) resolver: Option<Arc<dyn SubjectResolver>>,
     pub(crate) device_history: Option<Arc<dyn DeviceHistory>>,
+    pub(crate) hooks: Option<Arc<HookRegistry>>,
     pub(crate) settings: Settings,
 }
 
@@ -75,6 +77,7 @@ impl std::fmt::Debug for TokenService {
             .field("validators", &self.validators.len())
             .field("resolver", &self.resolver.is_some())
             .field("device_history", &self.device_history.is_some())
+            .field("hooks", &self.hooks.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -128,6 +131,7 @@ impl TokenService {
             validators: Vec::new(),
             resolver: None,
             device_history: None,
+            hooks: None,
             settings: Settings::from_config(cfg),
         }
     }
@@ -143,6 +147,14 @@ impl TokenService {
     #[must_use]
     pub fn with_resolver(mut self, resolver: Arc<dyn SubjectResolver>) -> Self {
         self.resolver = Some(resolver);
+        self
+    }
+
+    /// Wires the registry's validators and `before_token_issue` / `after_token_issue` hooks into
+    /// [`issue_token_pair`](Self::issue_token_pair) (rotation runs none of them).
+    #[must_use]
+    pub fn with_hooks(mut self, hooks: Arc<HookRegistry>) -> Self {
+        self.hooks = Some(hooks);
         self
     }
 
@@ -228,15 +240,32 @@ impl TokenService {
         Ok((IssuedRows { access, refresh }, pair))
     }
 
-    /// Issues an access and refresh token for `subject`. Order: validators, device-history
-    /// check (before the rows exist), sign, store, `TokenIssued`, `NewDeviceLogin`.
+    /// Issues an access and refresh token for `subject`. Order: validators (the service's, then
+    /// the hook registry's), `before_token_issue` hooks, device-history check (before the rows
+    /// exist), sign, store, `TokenIssued`, `NewDeviceLogin`, `after_token_issue` hooks (their
+    /// errors are logged and swallowed).
     pub async fn issue_token_pair(
         &self,
         subject: &dyn JwtSubject,
-        ctx: TokenContext,
+        mut ctx: TokenContext,
     ) -> SpJwtResult<TokenPair> {
         for validator in &self.validators {
             validator.validate(subject, &ctx).await?;
+        }
+        if let Some(hooks) = &self.hooks {
+            for validator in hooks.validators() {
+                validator.validate(subject, &ctx).await?;
+            }
+            for hook in hooks.before_hooks() {
+                let session_id = ctx.session_id;
+                ctx = hook(subject, ctx).await?;
+                if ctx.session_id != session_id {
+                    return Err(SpJwtError::InvalidInput {
+                        field: "session_id",
+                    });
+                }
+                ctx.revalidate()?;
+            }
         }
 
         let user_type = subject.jwt_subject_type().to_owned();
@@ -298,6 +327,13 @@ impl TokenService {
                 access_token_id: pair.access_id,
                 session_id: pair.session_id,
             });
+        }
+        if let Some(hooks) = &self.hooks {
+            for (index, hook) in hooks.after_hooks().iter().enumerate() {
+                if hook(subject, &pair).await.is_err() {
+                    hooks.report_after_failure(index);
+                }
+            }
         }
         Ok(pair)
     }
