@@ -307,3 +307,7 @@ required-features = ["oauth-server"]
 [[test]]
 name = "oauth_endpoints"
 required-features = ["oauth-server"]
+
+[[test]]
+name = "oauth_middleware"
+required-features = ["oauth-server"]

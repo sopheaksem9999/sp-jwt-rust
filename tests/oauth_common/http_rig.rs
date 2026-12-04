@@ -32,6 +32,16 @@ pub fn handles() -> Handles {
 
 /// An application with the OAuth server enabled plus `env`.
 pub fn build(env: &[(&str, &str)]) -> Application {
+    build_with(env, |b| b)
+}
+
+/// Like [`build`], with the application builder customised (routes, extra providers).
+pub fn build_with(
+    env: &[(&str, &str)],
+    tweak: impl FnOnce(
+        laravel::foundation::ApplicationBuilder,
+    ) -> laravel::foundation::ApplicationBuilder,
+) -> Application {
     let clock = Arc::new(FixedClock::new(NOW));
     let events = Arc::new(RecordingEventSink::new());
     let store = Arc::new(MemoryOAuthStore::new(100_000));
@@ -50,7 +60,7 @@ pub fn build(env: &[(&str, &str)]) -> Application {
     for (k, v) in env {
         builder = builder.with_env(*k, *v);
     }
-    builder.create()
+    tweak(builder).create()
 }
 
 pub fn app() -> Application {

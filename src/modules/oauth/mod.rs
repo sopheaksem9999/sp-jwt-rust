@@ -10,6 +10,7 @@ mod error;
 mod http;
 mod http_parse;
 mod legacy;
+mod middleware;
 mod principal;
 mod records;
 mod scopes;
@@ -29,6 +30,9 @@ pub use error::OAuthError;
 pub use http::register_oauth_routes;
 pub use http_parse::{MAX_BODY_BYTES, OAuthRequest};
 pub use legacy::{error_response, token_response_headers};
+pub use middleware::{
+    AuthenticateOAuthToken, RequireAnyOAuthScope, RequireOAuthClient, RequireOAuthScope,
+};
 pub use principal::{OAuthIntrospection, OAuthPrincipal, OAuthTokenResponse};
 pub use records::{
     OAuthAccessRecord, OAuthClientRecord, OAuthCodeRecord, OAuthConsentRecord, OAuthRefreshRecord,

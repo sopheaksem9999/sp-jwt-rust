@@ -3,6 +3,7 @@
 //! `sp-jwt:validate` unless acknowledged).
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
 use uuid::Uuid;
@@ -30,6 +31,8 @@ struct Inner {
 pub struct MemoryOAuthStore {
     inner: Mutex<Inner>,
     max_rows: usize,
+    /// Tests: token lookups fail while set.
+    failing: AtomicBool,
 }
 
 impl Default for MemoryOAuthStore {
@@ -56,7 +59,22 @@ impl MemoryOAuthStore {
         Self {
             inner: Mutex::new(Inner::default()),
             max_rows: max_rows.max(1),
+            failing: AtomicBool::new(false),
         }
+    }
+
+    /// Tests only: make token lookups fail (a store outage).
+    #[cfg(feature = "testing")]
+    #[doc(hidden)]
+    pub fn set_failing_for_tests(&self, failing: bool) {
+        self.failing.store(failing, Ordering::SeqCst);
+    }
+
+    fn check_up(&self) -> SpJwtResult<()> {
+        if self.failing.load(Ordering::SeqCst) {
+            return Err(SpJwtError::Store("oauth memory store is down".into()));
+        }
+        Ok(())
     }
 
     fn lock(&self) -> SpJwtResult<MutexGuard<'_, Inner>> {
@@ -190,6 +208,7 @@ impl OAuthTokenStore for MemoryOAuthStore {
         public_id: &'a str,
     ) -> BoxFuture<'a, SpJwtResult<Option<OAuthAccessRecord>>> {
         Box::pin(async move {
+            self.check_up()?;
             let inner = self.lock()?;
             Ok(inner
                 .access_public
@@ -204,6 +223,7 @@ impl OAuthTokenStore for MemoryOAuthStore {
         public_id: &'a str,
     ) -> BoxFuture<'a, SpJwtResult<Option<OAuthRefreshRecord>>> {
         Box::pin(async move {
+            self.check_up()?;
             let inner = self.lock()?;
             Ok(inner
                 .refresh_public
