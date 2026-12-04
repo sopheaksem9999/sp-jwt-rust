@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard};
 
+use super::identity::{valid_provider, valid_provider_user_id};
 use super::{ExternalIdentityRecord, ExternalIdentityStore, LinkMode, UpsertOutcome};
 use crate::error::{BoxFuture, SpJwtError, SpJwtResult};
 
@@ -56,6 +57,7 @@ impl ExternalIdentityStore for MemoryExternalIdentityStore {
         link: LinkMode,
     ) -> BoxFuture<'a, SpJwtResult<UpsertOutcome>> {
         Box::pin(async move {
+            row.validate_for_storage(&link)?;
             let mut rows = self.lock()?;
             let k = key(&row.provider, &row.provider_user_id);
             let at_capacity = rows.len() >= self.max_rows;
@@ -98,7 +100,12 @@ impl ExternalIdentityStore for MemoryExternalIdentityStore {
         provider: &'a str,
         provider_user_id: &'a str,
     ) -> BoxFuture<'a, SpJwtResult<Option<ExternalIdentityRecord>>> {
-        Box::pin(async move { Ok(self.lock()?.get(&key(provider, provider_user_id)).cloned()) })
+        Box::pin(async move {
+            if !valid_provider(provider) || !valid_provider_user_id(provider_user_id) {
+                return Ok(None);
+            }
+            Ok(self.lock()?.get(&key(provider, provider_user_id)).cloned())
+        })
     }
 
     fn unlink<'a>(
@@ -107,6 +114,9 @@ impl ExternalIdentityStore for MemoryExternalIdentityStore {
         provider_user_id: &'a str,
     ) -> BoxFuture<'a, SpJwtResult<bool>> {
         Box::pin(async move {
+            if !valid_provider(provider) || !valid_provider_user_id(provider_user_id) {
+                return Ok(false);
+            }
             let mut rows = self.lock()?;
             match rows.get_mut(&key(provider, provider_user_id)) {
                 Some(row) => {

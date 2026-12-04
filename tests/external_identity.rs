@@ -522,6 +522,9 @@ async fn validate_rejects_bad_provider_names_oversized_fields_blobs_over_16kib_a
         "a\nb".into(),
         "a\u{7f}b".into(),
         "a\u{85}b".into(),
+        "abc ".into(),
+        " abc".into(),
+        "a\u{a0}".into(),
     ] {
         check("provider_user_id", identity("p", &bad)).await;
     }

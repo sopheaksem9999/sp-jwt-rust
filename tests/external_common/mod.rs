@@ -18,6 +18,19 @@ pub const NOW: i64 = 1_800_000_000;
 /// The PHP package's test app key (`tests/TestCase.php`: `base64:` + 32 x `k`).
 pub const PHP_TEST_KEY: &str = "base64:a2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2s=";
 
+/// Spawns inside the application when there is one (SQL stores need its context), else on tokio.
+pub fn spawn<T, F>(future: F) -> tokio::task::JoinHandle<T>
+where
+    F: std::future::Future<Output = T> + Send + 'static,
+    T: Send + 'static,
+{
+    if laravel::context::Context::current().is_some() {
+        laravel::task::spawn(future)
+    } else {
+        tokio::spawn(future)
+    }
+}
+
 pub fn aes_gcm_cipher() -> Arc<dyn ProviderTokenCipher> {
     Arc::new(AppKeyCipher::new(
         laravel::crypt::Encrypter::new(PHP_TEST_KEY, laravel::crypt::Cipher::Aes256Gcm).unwrap(),
@@ -220,7 +233,7 @@ pub async fn suite_unlink_then_link_to_another_user(s: &dyn ExternalIdentityStor
 /// Provider and subject compare exactly: case, trailing space, accents (MySQL's default
 /// collations would merge them).
 pub async fn suite_exact_comparison(s: &dyn ExternalIdentityStore) {
-    let subjects = ["Abc", "abc", "abc ", "abç", "ABC", "a\u{0301}bc"];
+    let subjects = ["Abc", "abc", "abç", "ABC", "a\u{0301}bc", "a b"];
     for subject in subjects {
         created(
             s.upsert(record("exact", subject), link("user", subject))
@@ -234,7 +247,7 @@ pub async fn suite_exact_comparison(s: &dyn ExternalIdentityStore) {
         assert_eq!(found.user_id.as_deref(), Some(subject));
     }
     assert!(s.find("exact", "aBc").await.unwrap().is_none());
-    assert!(s.find("exact", "abc  ").await.unwrap().is_none());
+    assert!(s.find("exact", "abc ").await.unwrap().is_none());
     // user ids compare exactly too
     let outcome = s
         .upsert(record("exact", "Abc"), link("user", "abc"))
@@ -305,7 +318,7 @@ pub async fn suite_fifty_concurrent_upserts_make_one_row(s: Arc<dyn ExternalIden
     let mut handles = Vec::new();
     for _ in 0..50 {
         let s = s.clone();
-        handles.push(tokio::spawn(async move {
+        handles.push(spawn(async move {
             s.upsert(record("race", "same"), link("user", "U")).await
         }));
     }
@@ -330,7 +343,7 @@ pub async fn suite_fifty_competing_users_one_wins(s: Arc<dyn ExternalIdentitySto
     let mut handles = Vec::new();
     for n in 0..50 {
         let s = s.clone();
-        handles.push(tokio::spawn(async move {
+        handles.push(spawn(async move {
             let user = n.to_string();
             (
                 user.clone(),
@@ -355,6 +368,63 @@ pub async fn suite_fifty_competing_users_one_wins(s: Arc<dyn ExternalIdentitySto
     assert_eq!(found.user_id.as_deref(), Some(winners[0].as_str()));
 }
 
+/// Keys and fields the stores themselves refuse (a host may call a store directly).
+pub async fn suite_stores_refuse_invalid_keys_and_oversized_fields(s: &dyn ExternalIdentityStore) {
+    let invalid = |r: SpJwtResult<UpsertOutcome>, field: &'static str| {
+        assert_eq!(
+            r.unwrap_err(),
+            SpJwtError::InvalidInput { field },
+            "{field}"
+        );
+    };
+    invalid(
+        s.upsert(record("Bad Provider", "x"), LinkMode::Keep).await,
+        "provider",
+    );
+    invalid(s.upsert(record("", "x"), LinkMode::Keep).await, "provider");
+    invalid(
+        s.upsert(record("p", ""), LinkMode::Keep).await,
+        "provider_user_id",
+    );
+    invalid(
+        s.upsert(record("p", "a\0b"), LinkMode::Keep).await,
+        "provider_user_id",
+    );
+    invalid(
+        s.upsert(record("p", &"x".repeat(192)), LinkMode::Keep)
+            .await,
+        "provider_user_id",
+    );
+    let mut r = record("p", "ok-fields");
+    r.name = Some("a\0".into());
+    invalid(s.upsert(r, LinkMode::Keep).await, "name");
+    let mut r = record("p", "ok-fields");
+    r.raw_profile = map(json!({"k": "x".repeat(20_000)}));
+    invalid(s.upsert(r, LinkMode::Keep).await, "raw_profile");
+    let mut r = record("p", "ok-fields");
+    r.set_stored_provider_tokens(Some(json!({"enc": "x".repeat(80_000)})));
+    invalid(s.upsert(r, LinkMode::Keep).await, "provider_tokens");
+    invalid(
+        s.upsert(record("p", "ok-fields"), link("us\0er", "1"))
+            .await,
+        "subject",
+    );
+    invalid(
+        s.upsert(record("p", "ok-fields"), link("user", &"1".repeat(65)))
+            .await,
+        "subject",
+    );
+    assert!(
+        s.find("p", "ok-fields").await.unwrap().is_none(),
+        "nothing was written"
+    );
+    // lookups of keys that cannot exist are a miss, never a database error
+    assert!(s.find("Bad Provider", "x").await.unwrap().is_none());
+    assert!(s.find("p", "a\0b").await.unwrap().is_none());
+    assert!(!s.unlink("p", "a\0b").await.unwrap());
+    assert!(!s.unlink("Bad Provider", "x").await.unwrap());
+}
+
 /// Every scenario above, in order (a store that passes this is a conforming store).
 pub async fn run_store_suite(s: Arc<dyn ExternalIdentityStore>) {
     suite_create_update_and_keep_link(&*s).await;
@@ -363,6 +433,7 @@ pub async fn run_store_suite(s: Arc<dyn ExternalIdentityStore>) {
     suite_exact_comparison(&*s).await;
     suite_hostile_subjects_are_only_data(&*s).await;
     suite_stored_tokens_roundtrip_and_stay_hidden(&*s).await;
+    suite_stores_refuse_invalid_keys_and_oversized_fields(&*s).await;
     suite_fifty_concurrent_upserts_make_one_row(s.clone()).await;
     suite_fifty_competing_users_one_wins(s.clone()).await;
 }

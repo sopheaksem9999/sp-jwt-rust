@@ -4,8 +4,13 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 use uuid::Uuid;
 
+use super::LinkMode;
 use super::cipher::{ProviderTokenCipher, decrypt_error};
-use crate::error::SpJwtResult;
+use super::identity::{
+    MAX_AVATAR_CHARS, MAX_EMAIL_CHARS, MAX_NAME_CHARS, MAX_STORED_TOKENS_BYTES, blob_fits,
+    json_value_fits, plain_text, valid_provider, valid_provider_user_id,
+};
+use crate::error::{SpJwtError, SpJwtResult};
 
 /// A row of `sp_jwt_external_identities`. The provider tokens are private and not serialized
 /// (PHP `$hidden`); `Debug` hides the profile and the tokens. Read the tokens with
@@ -77,6 +82,45 @@ impl ExternalIdentityRecord {
         self.provider_tokens = stored;
     }
 
+    /// What every store enforces before it writes: the key, the profile fields, the blobs and the
+    /// link to be made (the same bounds as [`ExternalIdentity::validate`](super::ExternalIdentity::validate)).
+    /// A host may call a store directly; the database must not be the only guard.
+    pub(crate) fn validate_for_storage(&self, link: &LinkMode) -> SpJwtResult<()> {
+        let bad = |field: &'static str| Err(SpJwtError::InvalidInput { field });
+        if !valid_provider(&self.provider) {
+            return bad("provider");
+        }
+        if !valid_provider_user_id(&self.provider_user_id) {
+            return bad("provider_user_id");
+        }
+        let optional = |value: &Option<String>, max: usize| {
+            value.as_deref().is_none_or(|v| plain_text(v, max))
+        };
+        if !optional(&self.email, MAX_EMAIL_CHARS) {
+            return bad("email");
+        }
+        if !optional(&self.name, MAX_NAME_CHARS) {
+            return bad("name");
+        }
+        if !optional(&self.avatar, MAX_AVATAR_CHARS) {
+            return bad("avatar");
+        }
+        if !blob_fits(&self.raw_profile) {
+            return bad("raw_profile");
+        }
+        if let Some(tokens) = &self.provider_tokens
+            && !json_value_fits(tokens, MAX_STORED_TOKENS_BYTES)
+        {
+            return bad("provider_tokens");
+        }
+        if let LinkMode::LinkTo(user_type, user_id) = link
+            && !(valid_link_part(user_type, 255) && valid_link_part(user_id, 64))
+        {
+            return bad("subject");
+        }
+        Ok(())
+    }
+
     /// The decrypted provider tokens. A `{"enc": ...}` envelope is decrypted with `cipher`; a
     /// plain object (a row from before encryption) is returned as is. Anything else, a failed
     /// decryption or a plaintext that is not a JSON object is a fixed `Crypto` error.
@@ -103,4 +147,9 @@ impl ExternalIdentityRecord {
             _ => Err(decrypt_error()),
         }
     }
+}
+
+/// A link's user type or id: non-empty, bounded, no control characters.
+pub(crate) fn valid_link_part(value: &str, max_chars: usize) -> bool {
+    !value.is_empty() && plain_text(value, max_chars)
 }

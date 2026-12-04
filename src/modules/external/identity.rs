@@ -22,13 +22,15 @@ pub fn valid_provider(provider: &str) -> bool {
             .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'_' | b'.' | b'-'))
 }
 
-fn plain_text(value: &str, max_chars: usize) -> bool {
+pub(crate) fn plain_text(value: &str, max_chars: usize) -> bool {
     value.chars().count() <= max_chars && !value.chars().any(char::is_control)
 }
 
-/// The provider's user id: 1..=191 characters, no control characters.
+/// The provider's user id: 1..=191 characters, no control characters and no leading or trailing
+/// whitespace (MySQL's `PAD SPACE` collations would fold `abc ` into `abc` in the unique key,
+/// and no provider issues such an id).
 pub fn valid_provider_user_id(id: &str) -> bool {
-    !id.is_empty() && plain_text(id, MAX_SUBJECT_CHARS)
+    !id.is_empty() && plain_text(id, MAX_SUBJECT_CHARS) && id.trim() == id
 }
 
 fn spend(budget: &mut usize, n: usize) -> bool {
@@ -64,12 +66,21 @@ fn json_fits(value: &Value, depth: usize, budget: &mut usize) -> bool {
     }
 }
 
-pub(crate) fn blob_fits(map: &Map<String, Value>) -> bool {
-    let mut budget = MAX_BLOB_BYTES;
-    let value = Value::Object(map.clone());
-    json_fits(&value, 0, &mut budget)
-        && serde_json::to_vec(&value).is_ok_and(|bytes| bytes.len() <= MAX_BLOB_BYTES)
+/// Whether `value` serializes to at most `limit` bytes, is not deeper than 32 levels and holds
+/// no NUL character.
+pub(crate) fn json_value_fits(value: &Value, limit: usize) -> bool {
+    let mut budget = limit;
+    json_fits(value, 0, &mut budget)
+        && serde_json::to_vec(value).is_ok_and(|bytes| bytes.len() <= limit)
 }
+
+pub(crate) fn blob_fits(map: &Map<String, Value>) -> bool {
+    json_value_fits(&Value::Object(map.clone()), MAX_BLOB_BYTES)
+}
+
+/// The storage form of the tokens: an `{"enc": ...}` envelope of at most 64 KiB of ciphertext
+/// or a plain object of at most [`MAX_BLOB_BYTES`].
+pub(crate) const MAX_STORED_TOKENS_BYTES: usize = 64 * 1024 + 64;
 
 /// What a provider asserted about a user (PHP `DTO\ExternalIdentity`). `Debug` hides the profile
 /// and the provider tokens.

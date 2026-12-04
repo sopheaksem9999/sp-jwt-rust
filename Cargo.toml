@@ -345,3 +345,7 @@ required-features = ["testing", "oauth-server"]
 [[test]]
 name = "external_identity"
 required-features = ["external-identities"]
+
+[[test]]
+name = "external_identity_sql"
+required-features = ["external-identities"]

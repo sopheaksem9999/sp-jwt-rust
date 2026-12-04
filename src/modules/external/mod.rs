@@ -13,6 +13,7 @@ mod policy;
 mod provider;
 mod record;
 mod service;
+mod sql;
 mod store;
 
 pub use cipher::{AppKeyCipher, ProviderTokenCipher};
@@ -25,4 +26,5 @@ pub use policy::EmailLinkPolicy;
 pub use provider::ExternalIdentityProvider;
 pub use record::ExternalIdentityRecord;
 pub use service::ExternalIdentityService;
+pub use sql::{ExternalIdentitySqlText, SqlExternalIdentityStore};
 pub use store::{ExternalIdentityStore, LinkMode, UpsertOutcome};

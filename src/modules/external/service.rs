@@ -4,6 +4,7 @@ use std::sync::Arc;
 use serde_json::{Value, json};
 
 use super::identity::{valid_provider, valid_provider_user_id};
+use super::record::valid_link_part;
 use super::{
     ExternalIdentity, ExternalIdentityProvider, ExternalIdentityRecord, ExternalIdentityStore,
     LinkMode, ProviderTokenCipher, UpsertOutcome,
@@ -42,10 +43,6 @@ impl std::fmt::Debug for ExternalIdentityService {
             .field("providers", &self.providers.len())
             .finish_non_exhaustive()
     }
-}
-
-fn plain_subject_text(value: &str, max_chars: usize) -> bool {
-    !value.is_empty() && value.chars().count() <= max_chars && !value.chars().any(char::is_control)
 }
 
 impl ExternalIdentityService {
@@ -132,8 +129,8 @@ impl ExternalIdentityService {
             None => LinkMode::Keep,
             Some(subject) => {
                 let (user_type, user_id) = (subject.jwt_subject_type(), subject.jwt_subject_id());
-                if !plain_subject_text(user_type, MAX_SUBJECT_TYPE_CHARS)
-                    || !plain_subject_text(&user_id, MAX_SUBJECT_ID_CHARS)
+                if !valid_link_part(user_type, MAX_SUBJECT_TYPE_CHARS)
+                    || !valid_link_part(&user_id, MAX_SUBJECT_ID_CHARS)
                 {
                     return Err(SpJwtError::InvalidInput { field: "subject" });
                 }
