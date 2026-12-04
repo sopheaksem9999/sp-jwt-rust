@@ -2,8 +2,8 @@
 
 mod oauth_common;
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use laravel::testing::prelude::*;
 use oauth_common::contract::fifty;
@@ -47,6 +47,12 @@ struct SpyGrants {
     cas_lost_always: AtomicBool,
     /// The next pending lookup is followed by a device poll of the found row.
     poll_after_find: AtomicBool,
+    /// The next compare-and-set first lets this patch win on the real row, then reports "lost".
+    lost_with: Mutex<Option<DeviceCodePatch>>,
+    /// Runs when `lost_with` fires (to move the clock, say).
+    on_lost: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// The next re-read by public id fails.
+    reread_fails_once: AtomicBool,
 }
 
 impl SpyGrants {
@@ -62,6 +68,9 @@ impl SpyGrants {
             cas_lost_once: AtomicBool::new(false),
             cas_lost_always: AtomicBool::new(false),
             poll_after_find: AtomicBool::new(false),
+            lost_with: Mutex::new(None),
+            on_lost: Mutex::new(None),
+            reread_fails_once: AtomicBool::new(false),
         })
     }
 }
@@ -132,6 +141,9 @@ impl OAuthGrantStore for SpyGrants {
         if let Some(e) = down(&self.fail_find_device) {
             return Box::pin(async move { Err(e) });
         }
+        if self.reread_fails_once.swap(false, Ordering::SeqCst) {
+            return Box::pin(async { Err(SpJwtError::Store("re-read failed".into())) });
+        }
         self.inner.find_device_by_public_id(p)
     }
     fn find_pending_by_user_code_hash<'a>(
@@ -176,6 +188,18 @@ impl OAuthGrantStore for SpyGrants {
     ) -> BoxFuture<'a, SpJwtResult<bool>> {
         if let Some(e) = down(&self.fail_cas) {
             return Box::pin(async move { Err(e) });
+        }
+        let side = self.lost_with.lock().unwrap().take();
+        if let Some(patch) = side {
+            let hook = self.on_lost.lock().unwrap().take();
+            let inner = self.inner.clone();
+            return Box::pin(async move {
+                inner.cas_device_code(before, patch).await?;
+                if let Some(hook) = hook {
+                    hook();
+                }
+                Ok(false)
+            });
         }
         if self.cas_lost_always.load(Ordering::SeqCst)
             || self.cas_lost_once.swap(false, Ordering::SeqCst)
@@ -342,6 +366,7 @@ impl Env {
             "consumed": row.as_ref().and_then(|r| r.consumed_at),
             "polled": row.as_ref().and_then(|r| r.last_polled_at),
             "scopes": row.as_ref().map(|r| r.scopes.clone()),
+            "user_id": row.as_ref().and_then(|r| r.user_id.clone()),
         })
     }
 
@@ -1901,4 +1926,123 @@ async fn a_code_of_a_client_without_the_device_grant_cannot_be_resolved_or_appro
         .unwrap()
         .unwrap();
     assert_eq!(stored.status, DeviceStatus::Pending, "never approved");
+}
+
+// ---- the approve/deny retry loop ---------------------------------------------------------
+
+fn status_of(e: &Env, auth: &sp_jwt_rust::modules::oauth::OAuthDeviceAuthorization) -> String {
+    e.row_of(auth.device_code.expose())["status"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned()
+}
+
+fn no_decision_event(e: &Env) -> bool {
+    e.rig.events.events().iter().all(|ev| {
+        !matches!(
+            ev,
+            SpJwtEvent::OAuthDeviceCodeApproved { .. } | SpJwtEvent::OAuthDeviceCodeDenied { .. }
+        )
+    })
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_decision_that_won_in_between_is_never_overwritten_by_the_retry() {
+    let deny = || DeviceCodePatch {
+        status: Some(DeviceStatus::Denied),
+        ..DeviceCodePatch::default()
+    };
+    let approve = |who: &str| DeviceCodePatch {
+        status: Some(DeviceStatus::Approved),
+        user: Some(("user".into(), who.into())),
+        ..DeviceCodePatch::default()
+    };
+    // a deny wins between our lost write and the re-read: our approve must not turn it around
+    let e = env().await;
+    let auth = e.request(Some("orders:read")).await;
+    e.rig.events.clear();
+    *e.grants.lost_with.lock().unwrap() = Some(deny());
+    assert_eq!(
+        e.approve(&auth.user_code, "k").await.unwrap_err(),
+        OAuthError::InvalidGrant
+    );
+    assert!(no_decision_event(&e));
+    assert_eq!(status_of(&e, &auth), "denied", "still the user's refusal");
+    e.rig.clock.advance(10);
+    assert_eq!(
+        e.poll(auth.device_code.expose()).await.unwrap_err(),
+        OAuthError::AccessDenied
+    );
+
+    // another approver wins: ours is refused and the row keeps the first approver
+    let auth = e.request(Some("orders:read")).await;
+    e.rig.events.clear();
+    *e.grants.lost_with.lock().unwrap() = Some(approve("first"));
+    assert_eq!(
+        e.svc
+            .approve_device_code(&auth.user_code, &User("42"), None, "k2")
+            .await
+            .unwrap_err(),
+        OAuthError::InvalidGrant
+    );
+    assert!(no_decision_event(&e));
+    assert_eq!(e.row_of(auth.device_code.expose())["user_id"], "first");
+
+    // an approve that won in between is not turned into a deny either
+    let auth = e.request(Some("orders:read")).await;
+    e.rig.events.clear();
+    *e.grants.lost_with.lock().unwrap() = Some(approve("first"));
+    assert_eq!(
+        e.svc
+            .deny_device_code(&auth.user_code, None, "k3")
+            .await
+            .unwrap_err(),
+        OAuthError::InvalidGrant
+    );
+    assert!(no_decision_event(&e));
+    assert_eq!(status_of(&e, &auth), "approved");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_code_that_expired_during_the_retry_is_not_approved() {
+    let e = env().await;
+    let auth = e.request(Some("orders:read")).await;
+    e.rig.events.clear();
+    // a poll beats us (so a retry on the fresh row would win) and the code then expires
+    *e.grants.lost_with.lock().unwrap() = Some(DeviceCodePatch {
+        last_polled_at: Some(NOW),
+        ..DeviceCodePatch::default()
+    });
+    let clock = e.rig.clock.clone();
+    *e.grants.on_lost.lock().unwrap() = Some(Box::new(move || clock.advance(901)));
+    assert_eq!(
+        e.approve(&auth.user_code, "k").await.unwrap_err(),
+        OAuthError::InvalidGrant
+    );
+    assert!(no_decision_event(&e));
+    assert_eq!(status_of(&e, &auth), "pending");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_failing_re_read_in_the_retry_is_a_server_error() {
+    let e = env().await;
+    let auth = e.request(Some("orders:read")).await;
+    e.rig.events.clear();
+    e.grants.cas_lost_once.store(true, Ordering::SeqCst);
+    e.grants.reread_fails_once.store(true, Ordering::SeqCst);
+    assert_eq!(
+        e.approve(&auth.user_code, "k").await.unwrap_err(),
+        OAuthError::ServerError
+    );
+    assert!(no_decision_event(&e));
+    e.grants.cas_lost_once.store(true, Ordering::SeqCst);
+    e.grants.reread_fails_once.store(true, Ordering::SeqCst);
+    assert_eq!(
+        e.svc
+            .deny_device_code(&auth.user_code, None, "k2")
+            .await
+            .unwrap_err(),
+        OAuthError::ServerError
+    );
+    assert_eq!(status_of(&e, &auth), "pending");
 }
