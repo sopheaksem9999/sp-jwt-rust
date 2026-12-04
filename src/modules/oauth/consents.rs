@@ -84,6 +84,7 @@ impl OAuthConsentRepository {
         user_type: &str,
         user_id: &str,
     ) -> SpJwtResult<Option<OAuthConsentRecord>> {
+        check_user(user_type, user_id)?;
         self.store.find_consent(client_id, user_type, user_id).await
     }
 
@@ -94,6 +95,7 @@ impl OAuthConsentRepository {
         user_type: &str,
         user_id: &str,
     ) -> SpJwtResult<bool> {
+        check_user(user_type, user_id)?;
         let revoked = self
             .store
             .revoke_consent(client_id, user_type, user_id, self.clock.now_unix())

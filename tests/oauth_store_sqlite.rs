@@ -869,6 +869,7 @@ async fn postgres_contract_suite(app: Application) {
 #[ignore = "needs SP_JWT_TEST_MYSQL_URL"]
 async fn mysql_contract_suite(app: Application) {
     migrated(&app).await;
+    restore_binary_collation().await;
     live_contract().await;
 }
 
@@ -885,6 +886,7 @@ async fn postgres_service_races(app: Application) {
 #[ignore = "needs SP_JWT_TEST_MYSQL_URL"]
 async fn mysql_service_races(app: Application) {
     migrated(&app).await;
+    restore_binary_collation().await;
     clean().await;
     fifty_service_races().await;
     clean().await;
@@ -935,6 +937,18 @@ async fn fifty_service_races() {
     assert_eq!(wins.iter().filter(|w| **w).count(), 1);
 }
 
+/// Puts the byte-compared columns of the Rust migration back (the case-insensitive test below
+/// alters them). Every MySQL test starts with it, so a failed run cannot poison the next one.
+async fn restore_binary_collation() {
+    for ddl in [
+        "ALTER TABLE sp_oauth_access_tokens MODIFY public_id varchar(80) COLLATE utf8mb4_bin NOT NULL",
+        "ALTER TABLE sp_oauth_refresh_tokens MODIFY public_id varchar(80) COLLATE utf8mb4_bin NOT NULL",
+        "ALTER TABLE sp_oauth_consents MODIFY user_id varchar(64) COLLATE utf8mb4_bin NOT NULL",
+    ] {
+        exec(ddl).await;
+    }
+}
+
 /// A PHP-created MySQL table has the default, case-insensitive collation: lookups must still be
 /// exact (`BINARY ?`), whatever the column says.
 #[laravel::test(app = mysql)]
@@ -943,6 +957,7 @@ async fn mysql_case_insensitive_columns_still_give_exact_lookups(app: Applicatio
     use oauth_common::{access_row, client_row, consent_row, refresh_row};
     use sp_jwt_rust::modules::oauth::{OAuthClientStore, OAuthGrantStore, OAuthTokenStore};
     migrated(&app).await;
+    restore_binary_collation().await;
     clean().await;
     exec("ALTER TABLE sp_oauth_access_tokens MODIFY public_id varchar(80) COLLATE utf8mb4_general_ci NOT NULL").await;
     exec("ALTER TABLE sp_oauth_refresh_tokens MODIFY public_id varchar(80) COLLATE utf8mb4_general_ci NOT NULL").await;
@@ -1003,4 +1018,5 @@ async fn mysql_case_insensitive_columns_still_give_exact_lookups(app: Applicatio
             .unwrap()
     );
     clean().await;
+    restore_binary_collation().await;
 }

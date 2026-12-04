@@ -509,3 +509,34 @@ async fn events_carry_ids_only() {
         assert!(!text.contains(leak), "{leak} leaked into an event");
     }
 }
+
+#[tokio::test]
+async fn consent_find_and_revoke_reject_control_characters_instead_of_hitting_the_store() {
+    use uuid::Uuid;
+    let rig = Rig::new();
+    let consents = rig.consents();
+    let client = Uuid::new_v4();
+    for (t, u) in [
+        ("user", "a\0b"),
+        ("us\0er", "42"),
+        ("user", ""),
+        ("", "42"),
+        ("user", "a\nb"),
+    ] {
+        assert!(
+            matches!(
+                consents.find(client, t, u).await,
+                Err(sp_jwt_rust::SpJwtError::InvalidInput { .. })
+            ),
+            "find {t:?} {u:?}"
+        );
+        assert!(
+            matches!(
+                consents.revoke_consent(client, t, u).await,
+                Err(sp_jwt_rust::SpJwtError::InvalidInput { .. })
+            ),
+            "revoke {t:?} {u:?}"
+        );
+    }
+    assert!(consents.find(client, "user", "42").await.unwrap().is_none());
+}
