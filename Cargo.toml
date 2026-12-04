@@ -331,3 +331,11 @@ required-features = ["oauth-server"]
 [[test]]
 name = "oauth_exchange"
 required-features = ["oauth-server"]
+
+[[test]]
+name = "oauth_validate"
+required-features = ["oauth-server"]
+
+[[test]]
+name = "contract_harness_oauth"
+required-features = ["testing", "oauth-server"]

@@ -26,6 +26,8 @@ mod hash_keys;
 mod keys;
 #[cfg(feature = "mfa")]
 mod mfa;
+#[cfg(feature = "oauth-server")]
+mod oauth;
 #[cfg(feature = "sessions")]
 mod sessions;
 mod token_endpoints;
@@ -102,6 +104,8 @@ pub fn validation_report(ctx: &ValidationContext) -> ValidationReport {
     api_keys::check(ctx, &mut issues);
     #[cfg(feature = "devices")]
     devices::check(ctx, &mut issues);
+    #[cfg(feature = "oauth-server")]
+    oauth::check(ctx, &mut issues);
     // One aggregation line per feature module is added here by the plan that owns it.
     let mut report = ValidationReport::default();
     for issue in issues {

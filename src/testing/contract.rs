@@ -103,6 +103,21 @@ pub struct ContractEnv {
     pub otp: Option<(String, Secret)>,
     /// A throwaway API key with the `ping` scope, when `CONTRACT_API_KEYS=1`.
     pub api_key: Option<Secret>,
+    /// The seeded OAuth clients, when `CONTRACT_OAUTH=1`.
+    pub oauth: Option<ContractOAuth>,
+}
+
+/// The OAuth clients the harness seeds (`CONTRACT_OAUTH=1`). Client ids are UUIDs.
+#[derive(Clone)]
+pub struct ContractOAuth {
+    /// A confidential client holding every grant, with the scopes `contract:read` and
+    /// `contract:write`.
+    pub client_id: String,
+    pub client_secret: Secret,
+    /// A public client (authorization code with PKCE, device code).
+    pub public_client_id: String,
+    /// A public client that only holds the device grant.
+    pub device_client_id: String,
 }
 
 impl ContractEnv {
@@ -126,6 +141,21 @@ impl ContractEnv {
         if let Some(key) = &self.api_key {
             lines.push(format!("SP_CONTRACT_API_KEY={}", key.expose()));
         }
+        if let Some(oauth) = &self.oauth {
+            lines.push(format!("SP_CONTRACT_OAUTH_CLIENT_ID={}", oauth.client_id));
+            lines.push(format!(
+                "SP_CONTRACT_OAUTH_CLIENT_SECRET={}",
+                oauth.client_secret.expose()
+            ));
+            lines.push(format!(
+                "SP_CONTRACT_OAUTH_PUBLIC_CLIENT_ID={}",
+                oauth.public_client_id
+            ));
+            lines.push(format!(
+                "SP_CONTRACT_OAUTH_DEVICE_CLIENT_ID={}",
+                oauth.device_client_id
+            ));
+        }
         lines
     }
 }
@@ -141,6 +171,7 @@ impl fmt::Debug for ContractEnv {
             .field("mfa_user", &self.mfa_user.as_ref().map(|(e, _)| e))
             .field("otp", &self.otp.as_ref().map(|(d, _)| d))
             .field("api_key", &self.api_key.as_ref().map(|_| "[redacted]"))
+            .field("oauth_client", &self.oauth.as_ref().map(|o| &o.client_id))
             .finish()
     }
 }
@@ -158,6 +189,8 @@ pub struct ContractDirectory {
     otp: std::sync::atomic::AtomicBool,
     /// Whether the API key route is on (`CONTRACT_API_KEYS=1`).
     api_keys: std::sync::atomic::AtomicBool,
+    /// Whether the OAuth server is on (`CONTRACT_OAUTH=1`).
+    oauth: std::sync::atomic::AtomicBool,
 }
 
 #[derive(Clone)]
@@ -178,6 +211,7 @@ impl ContractDirectory {
             mfa: Mutex::new(None),
             otp: std::sync::atomic::AtomicBool::new(false),
             api_keys: std::sync::atomic::AtomicBool::new(false),
+            oauth: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -545,6 +579,11 @@ pub fn contract_app_events(
         !flags.devices,
         "CONTRACT_DEVICES=1 needs the `devices` feature (cargo run --features testing,devices ...)"
     );
+    #[cfg(not(feature = "oauth-server"))]
+    assert!(
+        !flags.oauth,
+        "CONTRACT_OAUTH=1 needs the `oauth-server` feature (cargo run --features testing,oauth-server ...)"
+    );
     let _ = (flags, resend_cooldown_secs);
     let transport = match transport {
         "cookie" => RefreshTransport::Cookie,
@@ -622,6 +661,9 @@ pub fn contract_app_events(
     directory
         .api_keys
         .store(flags.api_keys, std::sync::atomic::Ordering::SeqCst);
+    directory
+        .oauth
+        .store(flags.oauth, std::sync::atomic::Ordering::SeqCst);
     let config_issuer = issuer.clone();
     let services_directory = directory.clone();
     bare_builder(provider)
@@ -648,6 +690,16 @@ pub fn contract_app_events(
             #[cfg(feature = "devices")]
             if flags.devices {
                 cfg.devices.enabled = true;
+            }
+            #[cfg(feature = "oauth-server")]
+            if flags.oauth {
+                let oauth = &mut cfg.oauth_server;
+                oauth.enabled = true;
+                oauth.issuer = Some(config_issuer.clone());
+                oauth.pkce_strict = true;
+                oauth.device.enabled = true;
+                oauth.device.verification_uri = Some(format!("{config_issuer}/device"));
+                oauth.token_exchange.enabled = true;
             }
             #[cfg(feature = "sessions")]
             if flags.sessions {
@@ -775,6 +827,7 @@ pub async fn seed_contract_user(app: &Application) -> ContractEnv {
         mfa_user,
         otp: flags_otp(directory.otp.load(std::sync::atomic::Ordering::SeqCst)),
         api_key: seed_api_key(app, &directory).await,
+        oauth: seed_oauth(app, &directory).await,
     }
 }
 
@@ -802,6 +855,77 @@ async fn seed_api_key(app: &Application, directory: &ContractDirectory) -> Optio
         .await
         .ok()
         .map(|made| made.plaintext_key)
+}
+
+/// The OAuth clients of `CONTRACT_OAUTH=1`, in memory like everything else of the harness.
+#[cfg(feature = "oauth-server")]
+async fn seed_oauth(app: &Application, directory: &ContractDirectory) -> Option<ContractOAuth> {
+    use crate::modules::oauth::{
+        GRANT_AUTHORIZATION_CODE, GRANT_CLIENT_CREDENTIALS, GRANT_DEVICE_CODE, GRANT_REFRESH_TOKEN,
+        GRANT_TOKEN_EXCHANGE, OAuthClientData, OAuthServerService,
+    };
+    if !directory.oauth.load(std::sync::atomic::Ordering::SeqCst) {
+        return None;
+    }
+    let service: Arc<OAuthServerService> = app.resolve::<OAuthServerService>().await.into();
+    let scopes = vec!["contract:read".to_owned(), "contract:write".to_owned()];
+    let redirect = vec!["https://app.example.test/callback".to_owned()];
+    let grants = |names: &[&str]| names.iter().map(|g| (*g).to_owned()).collect::<Vec<_>>();
+    let confidential = service
+        .clients()
+        .create_client(OAuthClientData {
+            name: "contract confidential".to_owned(),
+            redirect_uris: redirect.clone(),
+            allowed_grants: grants(&[
+                GRANT_CLIENT_CREDENTIALS,
+                GRANT_AUTHORIZATION_CODE,
+                GRANT_REFRESH_TOKEN,
+                GRANT_DEVICE_CODE,
+                GRANT_TOKEN_EXCHANGE,
+            ]),
+            allowed_scopes: scopes.clone(),
+            ..OAuthClientData::default()
+        })
+        .await
+        .ok()?;
+    let public = service
+        .clients()
+        .create_client(OAuthClientData {
+            name: "contract public".to_owned(),
+            redirect_uris: redirect,
+            allowed_grants: grants(&[
+                GRANT_AUTHORIZATION_CODE,
+                GRANT_REFRESH_TOKEN,
+                GRANT_DEVICE_CODE,
+            ]),
+            allowed_scopes: scopes.clone(),
+            confidential: false,
+            ..OAuthClientData::default()
+        })
+        .await
+        .ok()?;
+    let device = service
+        .clients()
+        .create_client(OAuthClientData {
+            name: "contract device".to_owned(),
+            allowed_grants: grants(&[GRANT_DEVICE_CODE]),
+            allowed_scopes: scopes,
+            confidential: false,
+            ..OAuthClientData::default()
+        })
+        .await
+        .ok()?;
+    Some(ContractOAuth {
+        client_id: confidential.client.id.to_string(),
+        client_secret: confidential.secret?,
+        public_client_id: public.client.id.to_string(),
+        device_client_id: device.client.id.to_string(),
+    })
+}
+
+#[cfg(not(feature = "oauth-server"))]
+async fn seed_oauth(_app: &Application, _directory: &ContractDirectory) -> Option<ContractOAuth> {
+    None
 }
 
 #[cfg(not(feature = "api-keys"))]

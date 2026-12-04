@@ -6,10 +6,11 @@
 # --phase1 (default): JS auth.contract + verify.contract, the JS cookie suite, Dart analyze/test
 #                     and the Dart live smoke (including its OTP second-factor and first-factor
 #                     OTP steps).
-# --suite <name>:     auth | verify | mfa | otp | sessions | account. `mfa` runs the JS mfa
+# --suite <name>:     auth | verify | mfa | otp | sessions | account | oauth. `mfa` runs the JS mfa
 #                     contract suite, `otp` the JS first-factor otp suite (test mode, fixed code),
-#                     `account` the JS account suite (password reset / e-mail verification routes).
-# --phase2:           every JS contract suite (auth, verify, mfa, otp, sessions, account), the
+#                     `account` the JS account suite (password reset / e-mail verification routes), `oauth` the JS
+#                     oauth suite (introspect / revoke / invalid_client against the seeded client).
+# --phase2:           every JS contract suite (auth, verify, mfa, otp, sessions, account, oauth), the
 #                     clients' offline suites and the Dart smoke, with every harness module on.
 #                     It runs past a failing step and ends with a pass/fail table. The JS otp
 #                     suite's wrong-code test expects 422 where PHP and this crate answer 401: that
@@ -41,19 +42,19 @@ done
 
 if [ "$mode" = "suite" ]; then
   case "$suite" in
-    auth|verify|mfa|otp|sessions|account) ;;
+    auth|verify|mfa|otp|sessions|account|oauth) ;;
     *) echo "contract_gate: unknown suite '$suite'" >&2; exit 2 ;;
   esac
 fi
 
-FEATURES="testing,mfa,first-factor-otp,sessions,account,api-keys,devices"
+FEATURES="testing,mfa,first-factor-otp,sessions,account,api-keys,devices,oauth-server"
 js_cmd() { echo "(cd '$JS' && pnpm vitest run $1)"; }
 steps=()      # "name|command"
 add() { steps+=("$1|$2"); }
 want() {
   case "$mode" in
     phase2) return 0 ;;
-    phase1) case "$1" in otp|account) return 1 ;; *) return 0 ;; esac ;;
+    phase1) case "$1" in otp|account|oauth) return 1 ;; *) return 0 ;; esac ;;
     *) [ "$suite" = "$1" ] ;;
   esac
 }
@@ -65,17 +66,19 @@ want mfa      && add "js mfa"      "$(js_cmd test/mfa/mfa.contract.test.ts)"
 want otp      && add "js otp"      "$(js_cmd test/otp/otp.contract.test.ts)"
 want sessions && add "js sessions" "$(js_cmd test/sessions)"
 want account  && add "js account"  "$(js_cmd test/account/account.contract.test.ts)"
+# Not part of --phase1 (the OAuth module is Phase 3); --phase2 and --suite oauth run it live.
+want oauth    && add "js oauth"    "$(js_cmd test/oauth/oauth.contract.test.ts)"
 if [ "$mode" = "phase1" ] || [ "$mode" = "phase2" ]; then
   # The unit run must not see the harness: the contract suites go live when SP_CONTRACT_URL is
   # set, and the offline suites must stay offline.
-  UNSET="-u SP_CONTRACT_URL -u SP_CONTRACT_TOKEN -u SP_CONTRACT_ISSUER -u SP_CONTRACT_USER_EMAIL -u SP_CONTRACT_USER_PASSWORD -u SP_CONTRACT_MFA_EMAIL -u SP_CONTRACT_MFA_PASSWORD -u SP_CONTRACT_OTP_DESTINATION -u SP_CONTRACT_OTP_CODE -u SP_CONTRACT_SESSIONS -u SP_CONTRACT_EMAIL -u SP_CONTRACT_PASSWORD -u SP_CONTRACT_API_KEY"
+  UNSET="-u SP_CONTRACT_URL -u SP_CONTRACT_TOKEN -u SP_CONTRACT_ISSUER -u SP_CONTRACT_USER_EMAIL -u SP_CONTRACT_USER_PASSWORD -u SP_CONTRACT_MFA_EMAIL -u SP_CONTRACT_MFA_PASSWORD -u SP_CONTRACT_OTP_DESTINATION -u SP_CONTRACT_OTP_CODE -u SP_CONTRACT_SESSIONS -u SP_CONTRACT_EMAIL -u SP_CONTRACT_PASSWORD -u SP_CONTRACT_API_KEY -u SP_CONTRACT_OAUTH_CLIENT_ID -u SP_CONTRACT_OAUTH_CLIENT_SECRET -u SP_CONTRACT_OAUTH_PUBLIC_CLIENT_ID -u SP_CONTRACT_OAUTH_DEVICE_CLIENT_ID"
   add "js offline" "(cd '$JS' && env $UNSET bash -c 'pnpm typecheck && pnpm test && pnpm check')"
   add "dart offline" "(cd '$DART' && env $UNSET dart analyze && env $UNSET dart test)"
   add "dart smoke" "(cd '$SMOKE' && dart pub get --offline && dart run bin/smoke.dart)"
 fi
 
 if [ "$dry" = 1 ]; then
-  echo "CONTRACT_MFA=1 CONTRACT_OTP=1 CONTRACT_SESSIONS=1 CONTRACT_ACCOUNT=1 CONTRACT_API_KEYS=1 CONTRACT_DEVICES=1 cargo run --features $FEATURES --example contract_server -- --port <free> --print-env"
+  echo "CONTRACT_MFA=1 CONTRACT_OTP=1 CONTRACT_SESSIONS=1 CONTRACT_ACCOUNT=1 CONTRACT_API_KEYS=1 CONTRACT_DEVICES=1 CONTRACT_OAUTH=1 cargo run --features $FEATURES --example contract_server -- --port <free> --print-env"
   for entry in "${steps[@]}"; do echo "${entry#*|}"; done
   exit 0
 fi
@@ -89,7 +92,7 @@ trap 'kill "${SERVER_PID:-0}" 2>/dev/null || true; rm -rf "$WORK"' EXIT
 
 # The harness always runs with every module: the Dart smoke drives them, and the JS suites need
 # them. They add seeded users and routes; the suites that do not use them never see them.
-export CONTRACT_MFA=1 CONTRACT_OTP=1 CONTRACT_SESSIONS=1 SP_CONTRACT_SESSIONS=1 CONTRACT_ACCOUNT=1 CONTRACT_API_KEYS=1 CONTRACT_DEVICES=1
+export CONTRACT_MFA=1 CONTRACT_OTP=1 CONTRACT_SESSIONS=1 SP_CONTRACT_SESSIONS=1 CONTRACT_ACCOUNT=1 CONTRACT_API_KEYS=1 CONTRACT_DEVICES=1 CONTRACT_OAUTH=1
 
 # The credentials travel over a pipe straight into this shell's environment (never a file).
 mkfifo "$WORK/env"
