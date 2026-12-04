@@ -15,8 +15,8 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 use super::records::{
-    OAuthAccessRecord, OAuthClientRecord, OAuthCodeRecord, OAuthConsentRecord, OAuthRefreshRecord,
-    PruneCounts,
+    DeviceCodePatch, OAuthAccessRecord, OAuthClientRecord, OAuthCodeRecord, OAuthConsentRecord,
+    OAuthDeviceCodeRecord, OAuthRefreshRecord, PruneCounts,
 };
 use crate::error::{BoxFuture, SpJwtResult};
 
@@ -145,13 +145,50 @@ pub trait OAuthGrantStore: Send + Sync {
         now: i64,
     ) -> BoxFuture<'a, SpJwtResult<bool>>;
 
-    /// Deletes codes expired before `expired_before` (device codes join in SPAPI-47b).
+    /// Deletes auth codes and device codes expired before `expired_before`; `dry_run` only
+    /// counts.
     fn prune<'a>(
         &'a self,
         expired_before: i64,
         chunk: u32,
         dry_run: bool,
     ) -> BoxFuture<'a, SpJwtResult<PruneCounts>>;
+
+    /// `false` (nothing stored) when the public id is already taken.
+    fn insert_device_code<'a>(
+        &'a self,
+        record: OAuthDeviceCodeRecord,
+    ) -> BoxFuture<'a, SpJwtResult<bool>>;
+
+    /// Exact match on the public id, any state.
+    fn find_device_by_public_id<'a>(
+        &'a self,
+        public_id: &'a str,
+    ) -> BoxFuture<'a, SpJwtResult<Option<OAuthDeviceCodeRecord>>>;
+
+    /// The one pending, unconsumed, unexpired (`expires_at > now`) row with this user-code hash.
+    /// `None` when there is none **or more than one**: an ambiguous code matches nothing.
+    fn find_pending_by_user_code_hash<'a>(
+        &'a self,
+        user_code_hash: &'a str,
+        now: i64,
+    ) -> BoxFuture<'a, SpJwtResult<Option<OAuthDeviceCodeRecord>>>;
+
+    /// Pending, unconsumed, unexpired rows of the client.
+    fn count_pending_for_client<'a>(
+        &'a self,
+        client_id: Uuid,
+        now: i64,
+    ) -> BoxFuture<'a, SpJwtResult<u64>>;
+
+    /// Compare-and-set: applies `after` only if the stored row still has `before`'s id, status,
+    /// interval and `last_polled_at` and is unconsumed. `true` for exactly one caller; a
+    /// `before` that is already consumed never wins. One conditional update, never read-write.
+    fn cas_device_code<'a>(
+        &'a self,
+        before: &'a OAuthDeviceCodeRecord,
+        after: DeviceCodePatch,
+    ) -> BoxFuture<'a, SpJwtResult<bool>>;
 }
 
 /// The three stores of one backend, as the provider binds them.

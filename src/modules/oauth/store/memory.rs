@@ -11,8 +11,8 @@ use uuid::Uuid;
 use super::{OAuthClientStore, OAuthGrantStore, OAuthTokenStore};
 use crate::error::{BoxFuture, SpJwtError, SpJwtResult};
 use crate::modules::oauth::records::{
-    OAuthAccessRecord, OAuthClientRecord, OAuthCodeRecord, OAuthConsentRecord, OAuthRefreshRecord,
-    PruneCounts,
+    DeviceCodePatch, DeviceStatus, OAuthAccessRecord, OAuthClientRecord, OAuthCodeRecord,
+    OAuthConsentRecord, OAuthDeviceCodeRecord, OAuthRefreshRecord, PruneCounts,
 };
 
 const DEFAULT_MAX_ROWS: usize = 100_000;
@@ -26,6 +26,8 @@ struct Inner {
     refresh_public: HashMap<String, Uuid>,
     codes: HashMap<Uuid, OAuthCodeRecord>,
     consents: HashMap<Uuid, OAuthConsentRecord>,
+    devices: HashMap<Uuid, OAuthDeviceCodeRecord>,
+    device_public: HashMap<String, Uuid>,
 }
 
 pub struct MemoryOAuthStore {
@@ -508,16 +510,147 @@ impl OAuthGrantStore for MemoryOAuthStore {
                 .filter(|c| c.expires_at < expired_before)
                 .map(|c| c.id)
                 .collect();
+            let stale_devices: Vec<Uuid> = inner
+                .devices
+                .values()
+                .filter(|d| d.expires_at < expired_before)
+                .map(|d| d.id)
+                .collect();
             let counts = PruneCounts {
                 codes: stale.len() as u64,
+                device_codes: stale_devices.len() as u64,
                 ..PruneCounts::default()
             };
             if !dry_run {
                 for id in stale {
                     inner.codes.remove(&id);
                 }
+                for id in stale_devices {
+                    if let Some(row) = inner.devices.remove(&id) {
+                        inner.device_public.remove(&row.device_public_id);
+                    }
+                }
             }
             Ok(counts)
+        })
+    }
+
+    fn insert_device_code<'a>(
+        &'a self,
+        record: OAuthDeviceCodeRecord,
+    ) -> BoxFuture<'a, SpJwtResult<bool>> {
+        Box::pin(async move {
+            let mut inner = self.lock()?;
+            if inner.device_public.contains_key(&record.device_public_id) {
+                return Ok(false);
+            }
+            if inner.devices.len() >= self.max_rows || inner.devices.contains_key(&record.id) {
+                return Err(full());
+            }
+            inner
+                .device_public
+                .insert(record.device_public_id.clone(), record.id);
+            inner.devices.insert(record.id, record);
+            Ok(true)
+        })
+    }
+
+    fn find_device_by_public_id<'a>(
+        &'a self,
+        public_id: &'a str,
+    ) -> BoxFuture<'a, SpJwtResult<Option<OAuthDeviceCodeRecord>>> {
+        Box::pin(async move {
+            let inner = self.lock()?;
+            Ok(inner
+                .device_public
+                .get(public_id)
+                .and_then(|id| inner.devices.get(id))
+                .cloned())
+        })
+    }
+
+    fn find_pending_by_user_code_hash<'a>(
+        &'a self,
+        user_code_hash: &'a str,
+        now: i64,
+    ) -> BoxFuture<'a, SpJwtResult<Option<OAuthDeviceCodeRecord>>> {
+        Box::pin(async move {
+            let inner = self.lock()?;
+            let mut matches = inner.devices.values().filter(|d| {
+                d.user_code_hash == user_code_hash
+                    && d.status == DeviceStatus::Pending
+                    && d.consumed_at.is_none()
+                    && d.expires_at > now
+            });
+            let first = matches.next().cloned();
+            Ok(if matches.next().is_some() {
+                None
+            } else {
+                first
+            })
+        })
+    }
+
+    fn count_pending_for_client<'a>(
+        &'a self,
+        client_id: Uuid,
+        now: i64,
+    ) -> BoxFuture<'a, SpJwtResult<u64>> {
+        Box::pin(async move {
+            Ok(self
+                .lock()?
+                .devices
+                .values()
+                .filter(|d| {
+                    d.client_id == client_id
+                        && d.status == DeviceStatus::Pending
+                        && d.consumed_at.is_none()
+                        && d.expires_at > now
+                })
+                .count() as u64)
+        })
+    }
+
+    fn cas_device_code<'a>(
+        &'a self,
+        before: &'a OAuthDeviceCodeRecord,
+        after: DeviceCodePatch,
+    ) -> BoxFuture<'a, SpJwtResult<bool>> {
+        Box::pin(async move {
+            if before.consumed_at.is_some() {
+                return Ok(false);
+            }
+            let mut inner = self.lock()?;
+            let Some(row) = inner.devices.get_mut(&before.id) else {
+                return Ok(false);
+            };
+            if row.consumed_at.is_some()
+                || row.status != before.status
+                || row.interval_seconds != before.interval_seconds
+                || row.last_polled_at != before.last_polled_at
+            {
+                return Ok(false);
+            }
+            if let Some(status) = after.status {
+                row.status = status;
+            }
+            if let Some((user_type, user_id)) = after.user {
+                row.user_type = Some(user_type);
+                row.user_id = Some(user_id);
+            }
+            if let Some(scopes) = after.scopes {
+                row.scopes = scopes;
+            }
+            if let Some(interval) = after.interval_seconds {
+                row.interval_seconds = interval;
+            }
+            if let Some(at) = after.last_polled_at {
+                row.last_polled_at = Some(at);
+            }
+            if let Some(at) = after.consumed_at {
+                row.consumed_at = Some(at);
+            }
+            Ok(true)
         })
     }
 }

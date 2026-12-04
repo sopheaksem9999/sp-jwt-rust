@@ -32,3 +32,21 @@ pub(crate) fn random_alnum(len: usize) -> String {
     }
     out
 }
+
+/// `len` bytes drawn uniformly from `alphabet` (rejection sampling, no modulo bias).
+pub(crate) fn random_from(alphabet: &[u8], len: usize) -> String {
+    let n = alphabet.len();
+    debug_assert!((1..=256).contains(&n));
+    let limit = 256 - 256 % n;
+    let mut out = String::with_capacity(len);
+    let mut buffer = [0_u8; 64];
+    while out.len() < len {
+        OsRng.fill_bytes(&mut buffer);
+        for byte in buffer {
+            if usize::from(byte) < limit && out.len() < len {
+                out.push(char::from(alphabet[usize::from(byte) % n]));
+            }
+        }
+    }
+    out
+}

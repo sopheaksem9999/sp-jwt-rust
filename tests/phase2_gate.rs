@@ -87,6 +87,7 @@ fn gate_script_phase2_lists_the_expected_suites() {
         "test/otp/otp.contract.test.ts",
         "test/sessions",
         "test/account/account.contract.test.ts",
+        "test/oauth/oauth.contract.test.ts",
         "dart run bin/smoke.dart",
         "dart analyze",
     ] {
@@ -102,10 +103,26 @@ fn gate_script_phase2_lists_the_expected_suites() {
         "CONTRACT_SESSIONS=1",
         "CONTRACT_ACCOUNT=1",
         "CONTRACT_API_KEYS=1",
+        "CONTRACT_OAUTH=1",
     ] {
         assert!(text.contains(flag), "{flag}");
     }
+    assert!(text.contains("oauth-server"), "{text}");
     assert!(!text.contains("not wired"), "{text}");
+}
+
+#[test]
+fn gate_script_suite_oauth_is_wired_and_not_part_of_phase1() {
+    let (ok, text) = gate(&["--suite", "oauth", "--dry-run"]);
+    assert!(ok, "{text}");
+    assert!(text.contains("test/oauth/oauth.contract.test.ts"));
+    assert!(!text.contains("test/mfa/"));
+    let (ok, text) = gate(&["--dry-run"]);
+    assert!(ok, "{text}");
+    assert!(
+        !text.contains("test/oauth/"),
+        "phase 1 does not run the oauth suite"
+    );
 }
 
 #[test]

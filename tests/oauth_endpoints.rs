@@ -583,18 +583,15 @@ async fn routes_are_absent_404_when_module_disabled(_app: Application) {
         .as_u16(),
         404
     );
-    // the module is off while its routes would not be mounted: the device endpoint is not a route yet
+    // the device endpoint is mounted with the module (SPAPI-47b): without client credentials it
+    // is the same invalid_client as the token endpoint, not a 404
     assert_eq!(
-        form_post(&app_for_device(), "/oauth/device_authorization", "", None)
+        form_post(&build(&[]), "/oauth/device_authorization", "", None)
             .await
             .status()
             .as_u16(),
-        404
+        401
     );
-}
-
-fn app_for_device() -> Application {
-    build(&[])
 }
 
 #[laravel::test(app = app)]

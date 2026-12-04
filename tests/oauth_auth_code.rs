@@ -621,6 +621,45 @@ impl OAuthGrantStore for ReplayDuringIssue {
     > {
         self.0.prune(e, chunk, dry)
     }
+    fn insert_device_code<'a>(
+        &'a self,
+        r: sp_jwt_rust::modules::oauth::OAuthDeviceCodeRecord,
+    ) -> sp_jwt_rust::BoxFuture<'a, sp_jwt_rust::SpJwtResult<bool>> {
+        self.0.insert_device_code(r)
+    }
+    fn find_device_by_public_id<'a>(
+        &'a self,
+        p: &'a str,
+    ) -> sp_jwt_rust::BoxFuture<
+        'a,
+        sp_jwt_rust::SpJwtResult<Option<sp_jwt_rust::modules::oauth::OAuthDeviceCodeRecord>>,
+    > {
+        self.0.find_device_by_public_id(p)
+    }
+    fn find_pending_by_user_code_hash<'a>(
+        &'a self,
+        h: &'a str,
+        n: i64,
+    ) -> sp_jwt_rust::BoxFuture<
+        'a,
+        sp_jwt_rust::SpJwtResult<Option<sp_jwt_rust::modules::oauth::OAuthDeviceCodeRecord>>,
+    > {
+        self.0.find_pending_by_user_code_hash(h, n)
+    }
+    fn count_pending_for_client<'a>(
+        &'a self,
+        c: Uuid,
+        n: i64,
+    ) -> sp_jwt_rust::BoxFuture<'a, sp_jwt_rust::SpJwtResult<u64>> {
+        self.0.count_pending_for_client(c, n)
+    }
+    fn cas_device_code<'a>(
+        &'a self,
+        b: &'a sp_jwt_rust::modules::oauth::OAuthDeviceCodeRecord,
+        a: sp_jwt_rust::modules::oauth::DeviceCodePatch,
+    ) -> sp_jwt_rust::BoxFuture<'a, sp_jwt_rust::SpJwtResult<bool>> {
+        self.0.cas_device_code(b, a)
+    }
 }
 
 #[tokio::test]
@@ -849,6 +888,45 @@ impl OAuthGrantStore for RealReplayDuringIssue {
         sp_jwt_rust::SpJwtResult<sp_jwt_rust::modules::oauth::PruneCounts>,
     > {
         self.inner.prune(e, chunk, dry)
+    }
+    fn insert_device_code<'a>(
+        &'a self,
+        r: sp_jwt_rust::modules::oauth::OAuthDeviceCodeRecord,
+    ) -> sp_jwt_rust::BoxFuture<'a, sp_jwt_rust::SpJwtResult<bool>> {
+        self.inner.insert_device_code(r)
+    }
+    fn find_device_by_public_id<'a>(
+        &'a self,
+        p: &'a str,
+    ) -> sp_jwt_rust::BoxFuture<
+        'a,
+        sp_jwt_rust::SpJwtResult<Option<sp_jwt_rust::modules::oauth::OAuthDeviceCodeRecord>>,
+    > {
+        self.inner.find_device_by_public_id(p)
+    }
+    fn find_pending_by_user_code_hash<'a>(
+        &'a self,
+        h: &'a str,
+        n: i64,
+    ) -> sp_jwt_rust::BoxFuture<
+        'a,
+        sp_jwt_rust::SpJwtResult<Option<sp_jwt_rust::modules::oauth::OAuthDeviceCodeRecord>>,
+    > {
+        self.inner.find_pending_by_user_code_hash(h, n)
+    }
+    fn count_pending_for_client<'a>(
+        &'a self,
+        c: Uuid,
+        n: i64,
+    ) -> sp_jwt_rust::BoxFuture<'a, sp_jwt_rust::SpJwtResult<u64>> {
+        self.inner.count_pending_for_client(c, n)
+    }
+    fn cas_device_code<'a>(
+        &'a self,
+        b: &'a sp_jwt_rust::modules::oauth::OAuthDeviceCodeRecord,
+        a: sp_jwt_rust::modules::oauth::DeviceCodePatch,
+    ) -> sp_jwt_rust::BoxFuture<'a, sp_jwt_rust::SpJwtResult<bool>> {
+        self.inner.cas_device_code(b, a)
     }
 }
 

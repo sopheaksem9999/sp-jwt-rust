@@ -142,6 +142,12 @@ mod file {
         burn_code_prevents_consumption,
         consent_upsert_is_unique_per_client_user_and_revoke_reports_first_time,
         prune_deletes_refresh_before_access_in_chunks_and_dry_run_counts_only,
+        device_insert_find_public_id_unique_exact_and_debug_hides_hashes,
+        device_find_pending_by_user_code_hash_is_pending_unexpired_unconsumed_and_unambiguous,
+        device_count_pending_for_client_counts_only_live_pending_rows_of_that_client,
+        device_cas_changes_only_the_patched_fields_for_exactly_one_caller,
+        device_prune_deletes_expired_codes_and_dry_run_counts_only,
+        device_cas_one_winner_among_fifty_concurrent_callers,
     );
 }
 
@@ -157,6 +163,11 @@ mod memory {
         burn_code_prevents_consumption,
         consent_upsert_is_unique_per_client_user_and_revoke_reports_first_time,
         prune_deletes_refresh_before_access_in_chunks_and_dry_run_counts_only,
+        device_insert_find_public_id_unique_exact_and_debug_hides_hashes,
+        device_find_pending_by_user_code_hash_is_pending_unexpired_unconsumed_and_unambiguous,
+        device_count_pending_for_client_counts_only_live_pending_rows_of_that_client,
+        device_cas_changes_only_the_patched_fields_for_exactly_one_caller,
+        device_prune_deletes_expired_codes_and_dry_run_counts_only,
     );
 }
 
@@ -345,6 +356,7 @@ const INDEXES: [(&str, &[&str]); 6] = [
             "sp_oauth_device_codes_user_code_index",
             "sp_oauth_device_codes_status_index",
             "sp_oauth_device_codes_expiry_index",
+            "sp_oauth_device_codes_pending_index",
         ],
     ),
 ];
@@ -365,6 +377,7 @@ async fn assert_schema(all_indexes: bool) {
                 && !index.contains("family")
                 && !index.contains("replaced")
                 && !index.contains("active")
+                && !index.contains("pending")
             {
                 continue;
             }
@@ -432,6 +445,12 @@ async fn family_migration_is_idempotent_and_upgrades_a_php_shaped_database(app: 
          user_id varchar(64), public_id varchar(80) not null, secret_hash varchar(128) not null, \
          hash_key_id varchar(100), scopes text not null, claims text not null, revoked_at datetime, \
          expires_at datetime not null, created_at datetime, updated_at datetime)",
+        "CREATE TABLE sp_oauth_device_codes (id varchar not null primary key, client_id varchar not null, \
+         device_public_id varchar(80) not null, device_secret_hash varchar(128) not null, \
+         user_code_hash varchar(128) not null, hash_key_id varchar(100), scopes text not null, \
+         status varchar(20) not null default 'pending', user_type varchar, user_id varchar(64), \
+         interval_seconds integer not null default 5, last_polled_at datetime, consumed_at datetime, \
+         expires_at datetime not null, created_at datetime, updated_at datetime)",
     ] {
         exec(ddl).await;
     }
@@ -462,7 +481,227 @@ async fn family_migration_is_idempotent_and_upgrades_a_php_shaped_database(app: 
     assert_schema(false).await;
 }
 
+// ---- device grant over SQL ------------------------------------------------------------
+
+fn device_data(name: &str) -> sp_jwt_rust::modules::oauth::OAuthClientData {
+    sp_jwt_rust::modules::oauth::OAuthClientData {
+        name: name.into(),
+        allowed_grants: vec![
+            sp_jwt_rust::modules::oauth::GRANT_DEVICE_CODE.into(),
+            "refresh_token".into(),
+        ],
+        allowed_scopes: vec!["orders:read".into(), "orders:write".into()],
+        ..Default::default()
+    }
+}
+
+fn device_request(code: &str) -> OAuthRequest {
+    token_request(&format!(
+        "grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Adevice_code&device_code={code}"
+    ))
+}
+
+/// The whole flow against the database: hashes only at rest, pending / slow_down / approval /
+/// one redemption, throttling and the 50-way poll race.
+async fn device_flow_over_sql() {
+    let rig = Rig::new();
+    let svc = sql_service(&rig);
+    let made = svc
+        .clients()
+        .create_client(device_data("tv"))
+        .await
+        .unwrap();
+    let creds = ClientCredentials {
+        client_id: made.client.id.to_string(),
+        client_secret: made.secret.clone(),
+    };
+    let scope = token_request("scope=orders%3Aread");
+    let auth = svc
+        .request_device_authorization(&scope, &creds)
+        .await
+        .unwrap();
+    let device_code = auth.device_code.expose().to_owned();
+    let letters = auth.user_code.replace('-', "");
+    // hashes only at rest
+    let stored = rows("SELECT device_secret_hash, user_code_hash, status, interval_seconds, scopes FROM sp_oauth_device_codes").await;
+    assert_eq!(stored.len(), 1);
+    let secret_hash: String = stored[0].try_get("device_secret_hash").unwrap();
+    let user_hash: String = stored[0].try_get("user_code_hash").unwrap();
+    assert!(!device_code.contains(&secret_hash) && secret_hash.len() == 64);
+    assert!(!user_hash.contains(&letters) && user_hash.len() == 64);
+    assert_eq!(stored[0].try_get::<String>("status").unwrap(), "pending");
+    // pending, then too fast
+    let pending = svc.issue_token(&device_request(&device_code), &creds).await;
+    assert_eq!(
+        pending.unwrap_err(),
+        sp_jwt_rust::modules::oauth::OAuthError::AuthorizationPending
+    );
+    let slow = svc.issue_token(&device_request(&device_code), &creds).await;
+    assert_eq!(
+        slow.unwrap_err(),
+        sp_jwt_rust::modules::oauth::OAuthError::SlowDown
+    );
+    let interval = rows("SELECT interval_seconds FROM sp_oauth_device_codes").await;
+    assert_eq!(interval[0].try_get::<i64>("interval_seconds").unwrap(), 10);
+    // approve (typed sloppily), poll after the interval
+    svc.approve_device_code(&auth.user_code.to_lowercase(), &User, None, "k")
+        .await
+        .unwrap();
+    rig.clock.advance(10);
+    // 50 concurrent polls: one token set
+    let svc = Arc::new(svc);
+    let wins = contract::fifty(|_| {
+        let (svc, creds, code) = (svc.clone(), creds.clone(), device_code.clone());
+        async move {
+            svc.issue_token(&device_request(&code), &creds)
+                .await
+                .is_ok()
+        }
+    })
+    .await;
+    assert_eq!(wins.iter().filter(|w| **w).count(), 1);
+    let access = rows("SELECT id FROM sp_oauth_access_tokens WHERE grant_type = 'urn:ietf:params:oauth:grant-type:device_code'").await;
+    assert_eq!(access.len(), 1);
+    assert_eq!(
+        rows("SELECT id FROM sp_oauth_refresh_tokens").await.len(),
+        1
+    );
+    rig.clock.advance(10);
+    assert_eq!(
+        svc.issue_token(&device_request(&device_code), &creds)
+            .await
+            .unwrap_err(),
+        sp_jwt_rust::modules::oauth::OAuthError::InvalidGrant
+    );
+    // a denied code, an expired one
+    let denied = svc
+        .request_device_authorization(&scope, &creds)
+        .await
+        .unwrap();
+    svc.deny_device_code(&denied.user_code, Some(&User), "k2")
+        .await
+        .unwrap();
+    assert_eq!(
+        svc.issue_token(&device_request(denied.device_code.expose()), &creds)
+            .await
+            .unwrap_err(),
+        sp_jwt_rust::modules::oauth::OAuthError::AccessDenied
+    );
+    let old = svc
+        .request_device_authorization(&scope, &creds)
+        .await
+        .unwrap();
+    rig.clock.advance(901);
+    assert_eq!(
+        svc.issue_token(&device_request(old.device_code.expose()), &creds)
+            .await
+            .unwrap_err(),
+        sp_jwt_rust::modules::oauth::OAuthError::ExpiredToken
+    );
+    assert_eq!(
+        svc.approve_device_code(&old.user_code, &User, None, "k3")
+            .await
+            .unwrap_err(),
+        sp_jwt_rust::modules::oauth::OAuthError::InvalidGrant
+    );
+    // the pending cap counts live rows only: the expired ones are free again
+    let n = svc.request_device_authorization(&scope, &creds).await;
+    assert!(n.is_ok());
+}
+
+#[laravel::test(app = file_app)]
+async fn device_flow_over_sqlite_is_hash_only_single_redemption_and_race_safe(app: Application) {
+    migrated(&app).await;
+    device_flow_over_sql().await;
+}
+
+#[laravel::test(app = file_app)]
+async fn device_prune_leaves_live_codes_and_removes_expired_ones_over_sqlite(app: Application) {
+    migrated(&app).await;
+    let rig = Rig::new();
+    let svc = sql_service(&rig);
+    let made = svc
+        .clients()
+        .create_client(device_data("tv"))
+        .await
+        .unwrap();
+    let creds = ClientCredentials {
+        client_id: made.client.id.to_string(),
+        client_secret: made.secret.clone(),
+    };
+    let none = token_request("");
+    svc.request_device_authorization(&none, &creds)
+        .await
+        .unwrap();
+    rig.clock.advance(2000);
+    svc.request_device_authorization(&none, &creds)
+        .await
+        .unwrap();
+    let store = SqlOAuthStore::new(None);
+    let counts = sp_jwt_rust::modules::oauth::OAuthGrantStore::prune(
+        &store,
+        rig.clock_now() - 500,
+        10,
+        false,
+    )
+    .await
+    .unwrap();
+    assert_eq!(counts.device_codes, 1);
+    assert_eq!(rows("SELECT id FROM sp_oauth_device_codes").await.len(), 1);
+}
+
 // ---- rendered SQL ---------------------------------------------------------------------
+
+#[test]
+fn rendered_device_sql_snapshots_conditional_cas_and_exact_lookups() {
+    use sp_jwt_rust::modules::oauth::{DeviceCodePatch, DeviceStatus};
+    let approve = DeviceCodePatch {
+        status: Some(DeviceStatus::Approved),
+        user: Some(("user".into(), "1".into())),
+        scopes: Some(vec!["a".into()]),
+        ..DeviceCodePatch::default()
+    };
+    assert_eq!(
+        SqlOAuthStore::render_device_cas(Dialect::Postgres, &approve, false),
+        "UPDATE sp_oauth_device_codes SET status = $1, user_type = $2, user_id = $3, scopes = $4, updated_at = $5 WHERE id = $6 AND status = $7 AND interval_seconds = $8 AND last_polled_at IS NULL AND consumed_at IS NULL"
+    );
+    let poll = DeviceCodePatch {
+        interval_seconds: Some(10),
+        last_polled_at: Some(1),
+        consumed_at: Some(1),
+        ..DeviceCodePatch::default()
+    };
+    assert_eq!(
+        SqlOAuthStore::render_device_cas(Dialect::Mysql, &poll, true),
+        "UPDATE sp_oauth_device_codes SET interval_seconds = ?, last_polled_at = ?, consumed_at = ?, updated_at = ? WHERE id = ? AND status = ? AND interval_seconds = ? AND last_polled_at = ? AND consumed_at IS NULL"
+    );
+    let pg = SqlOAuthStore::render_sql(Dialect::Postgres);
+    let my = SqlOAuthStore::render_sql(Dialect::Mysql);
+    assert!(
+        my.select_device_by_public_id
+            .ends_with("device_public_id = BINARY ?")
+    );
+    assert!(
+        pg.select_device_by_public_id
+            .ends_with("device_public_id = $1")
+    );
+    assert!(
+        my.select_pending_by_user_code_hash
+            .contains("user_code_hash = BINARY ?")
+    );
+    for s in [&pg, &my] {
+        let q = &s.select_pending_by_user_code_hash;
+        assert!(
+            q.contains("status = 'pending'")
+                && q.contains("consumed_at IS NULL")
+                && q.contains("expires_at >")
+                && q.ends_with("LIMIT 2"),
+            "{q}"
+        );
+        assert!(s.count_pending_devices.contains("status = 'pending'"));
+        assert!(s.count_pending_devices.contains("consumed_at IS NULL"));
+    }
+}
 
 #[test]
 fn rendered_sql_snapshots_for_postgres_and_mysql_conditional_updates_and_for_update() {
@@ -625,6 +864,8 @@ fn sql_service(rig: &Rig) -> Arc<OAuthServerService> {
     let store = Arc::new(SqlOAuthStore::new(None));
     let mut cfg = rig.cfg.oauth_server.clone();
     cfg.enabled = true;
+    cfg.device.enabled = true;
+    cfg.device.verification_uri = Some("https://verify.example.test/device".into());
     Arc::new(OAuthServerService::new(
         store.clone(),
         store.clone(),
@@ -856,6 +1097,12 @@ live_contract!(
     burn_code_prevents_consumption,
     consent_upsert_is_unique_per_client_user_and_revoke_reports_first_time,
     prune_deletes_refresh_before_access_in_chunks_and_dry_run_counts_only,
+    device_insert_find_public_id_unique_exact_and_debug_hides_hashes,
+    device_find_pending_by_user_code_hash_is_pending_unexpired_unconsumed_and_unambiguous,
+    device_count_pending_for_client_counts_only_live_pending_rows_of_that_client,
+    device_cas_changes_only_the_patched_fields_for_exactly_one_caller,
+    device_prune_deletes_expired_codes_and_dry_run_counts_only,
+    device_cas_one_winner_among_fifty_concurrent_callers,
 );
 
 #[laravel::test(app = postgres)]
@@ -880,6 +1127,8 @@ async fn postgres_service_races(app: Application) {
     clean().await;
     fifty_service_races().await;
     clean().await;
+    device_flow_over_sql().await;
+    clean().await;
 }
 
 #[laravel::test(app = mysql)]
@@ -889,6 +1138,8 @@ async fn mysql_service_races(app: Application) {
     restore_binary_collation().await;
     clean().await;
     fifty_service_races().await;
+    clean().await;
+    device_flow_over_sql().await;
     clean().await;
 }
 
@@ -944,6 +1195,8 @@ async fn restore_binary_collation() {
         "ALTER TABLE sp_oauth_access_tokens MODIFY public_id varchar(80) COLLATE utf8mb4_bin NOT NULL",
         "ALTER TABLE sp_oauth_refresh_tokens MODIFY public_id varchar(80) COLLATE utf8mb4_bin NOT NULL",
         "ALTER TABLE sp_oauth_consents MODIFY user_id varchar(64) COLLATE utf8mb4_bin NOT NULL",
+        "ALTER TABLE sp_oauth_device_codes MODIFY device_public_id varchar(80) COLLATE utf8mb4_bin NOT NULL",
+        "ALTER TABLE sp_oauth_device_codes MODIFY user_code_hash varchar(128) COLLATE utf8mb4_general_ci NOT NULL",
     ] {
         exec(ddl).await;
     }
@@ -962,7 +1215,39 @@ async fn mysql_case_insensitive_columns_still_give_exact_lookups(app: Applicatio
     exec("ALTER TABLE sp_oauth_access_tokens MODIFY public_id varchar(80) COLLATE utf8mb4_general_ci NOT NULL").await;
     exec("ALTER TABLE sp_oauth_refresh_tokens MODIFY public_id varchar(80) COLLATE utf8mb4_general_ci NOT NULL").await;
     exec("ALTER TABLE sp_oauth_consents MODIFY user_id varchar(64) COLLATE utf8mb4_general_ci NOT NULL").await;
+    exec("ALTER TABLE sp_oauth_device_codes MODIFY device_public_id varchar(80) COLLATE utf8mb4_general_ci NOT NULL").await;
     let store = SqlOAuthStore::new(None);
+    {
+        use oauth_common::device_row;
+        use sp_jwt_rust::modules::oauth::OAuthGrantStore as _;
+        let hash = "ab".repeat(32);
+        store
+            .insert_device_code(device_row(1, 1, "spdc_abcdefabcdefabcdefabcdef", &hash))
+            .await
+            .unwrap();
+        assert!(
+            store
+                .find_device_by_public_id("SPDC_ABCDEFABCDEFABCDEFABCDEF")
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            store
+                .find_pending_by_user_code_hash(&hash.to_uppercase(), oauth_common::NOW)
+                .await
+                .unwrap()
+                .is_none(),
+            "the user-code hash is compared exactly too"
+        );
+        assert!(
+            store
+                .find_pending_by_user_code_hash(&hash, oauth_common::NOW)
+                .await
+                .unwrap()
+                .is_some()
+        );
+    }
     store.insert(client_row(1)).await.unwrap();
     assert!(
         store

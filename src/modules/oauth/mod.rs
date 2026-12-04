@@ -18,6 +18,7 @@ mod tokens;
 mod util;
 
 pub use client_auth::{ClientCredentials, MAX_CLIENT_ID_BYTES, client_credentials};
+pub(crate) use clients::valid_redirect_uri;
 pub use clients::{
     GRANT_AUTHORIZATION_CODE, GRANT_CLIENT_CREDENTIALS, GRANT_DEVICE_CODE, GRANT_REFRESH_TOKEN,
     GRANT_TOKEN_EXCHANGE, MAX_REDIRECT_URI_BYTES, MAX_REDIRECT_URIS, OAuthClientData,
@@ -33,13 +34,14 @@ pub use middleware::{
 };
 pub use principal::{OAuthIntrospection, OAuthPrincipal, OAuthTokenResponse};
 pub use records::{
-    OAuthAccessRecord, OAuthClientRecord, OAuthCodeRecord, OAuthConsentRecord, OAuthRefreshRecord,
-    PruneCounts,
+    DeviceCodePatch, DeviceStatus, OAuthAccessRecord, OAuthClientRecord, OAuthCodeRecord,
+    OAuthConsentRecord, OAuthDeviceCodeRecord, OAuthRefreshRecord, PruneCounts,
 };
 pub use scopes::{MAX_SCOPE_BYTES, MAX_SCOPES, OAuthScopeRepository};
 pub use service::{
-    AuthorizeError, AuthorizeParams, OAuthAuthorizationCode, OAuthAuthorizationRequest,
-    OAuthConsentContext, OAuthServerService,
+    ACCESS_TOKEN_TYPE, AuthorizeError, AuthorizeParams, OAuthAuthorizationCode,
+    OAuthAuthorizationRequest, OAuthConsentContext, OAuthDeviceAuthorization,
+    OAuthDeviceCodeRequest, OAuthServerService, TOKEN_EXCHANGE_GRANT,
 };
 pub use store::{
     MemoryOAuthStore, OAuthClientStore, OAuthGrantStore, OAuthSql, OAuthStores, OAuthTokenStore,

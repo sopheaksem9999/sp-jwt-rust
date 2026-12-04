@@ -233,6 +233,25 @@ pub enum SpJwtEvent {
         client_id: Uuid,
         token_id: Uuid,
     },
+    /// A user approved a device code on the verification page: ids only, never a code.
+    OAuthDeviceCodeApproved {
+        client_id: Uuid,
+        device_code_id: Uuid,
+        subject_type: String,
+        subject_id: String,
+    },
+    /// `user` is the `(subject_type, subject_id)` that denied, when known.
+    OAuthDeviceCodeDenied {
+        client_id: Uuid,
+        device_code_id: Uuid,
+        user: Option<(String, String)>,
+    },
+    /// RFC 8693: `token_id` is the new access token, `subject_token_id` the one it came from.
+    OAuthTokenExchanged {
+        client_id: Uuid,
+        token_id: Uuid,
+        subject_token_id: Uuid,
+    },
 }
 
 /// Where events go. Dispatch is synchronous and must not fail: a sink that cannot deliver
@@ -301,6 +320,9 @@ impl SpJwtEvent {
             Self::OAuthConsentRevoked { .. } => "OAuthConsentRevoked",
             Self::OAuthTokenIssued { .. } => "OAuthTokenIssued",
             Self::OAuthTokenRevoked { .. } => "OAuthTokenRevoked",
+            Self::OAuthDeviceCodeApproved { .. } => "OAuthDeviceCodeApproved",
+            Self::OAuthDeviceCodeDenied { .. } => "OAuthDeviceCodeDenied",
+            Self::OAuthTokenExchanged { .. } => "OAuthTokenExchanged",
         }
     }
 }

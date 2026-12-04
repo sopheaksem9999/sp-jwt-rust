@@ -76,6 +76,11 @@ impl OAuthRequest {
             .filter(|v| !v.is_empty())
     }
 
+    /// Whether the request carries `key` at all, even with an empty value.
+    pub fn has(&self, key: &str) -> bool {
+        self.params.contains_key(key)
+    }
+
     pub fn require(&self, key: &str) -> Result<&str, OAuthError> {
         self.get(key).ok_or(OAuthError::InvalidRequest)
     }

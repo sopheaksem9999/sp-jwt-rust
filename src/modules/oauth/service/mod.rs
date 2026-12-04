@@ -12,6 +12,8 @@ use uuid::Uuid;
 
 mod authorization_code;
 mod client_credentials;
+mod device;
+mod exchange;
 mod refresh;
 
 use super::client_auth::ClientCredentials;
@@ -40,7 +42,6 @@ pub struct OAuthServerService {
     pub(crate) token_store: Arc<dyn OAuthTokenStore>,
     pub(crate) grant_store: Arc<dyn OAuthGrantStore>,
     pub(crate) hasher: Arc<SecretHasher>,
-    #[allow(dead_code)] // consumed by the device grant (SPAPI-47b)
     pub(crate) rate_limits: Arc<dyn RateLimitStore>,
     pub(crate) clock: Arc<dyn Clock>,
     pub(crate) events: Arc<dyn EventSink>,
@@ -105,8 +106,32 @@ fn refresh_token_grant<'a>(
     Box::pin(s.issue_refresh_token_grant(r, c))
 }
 
+fn device_code_grant<'a>(
+    s: &'a OAuthServerService,
+    r: &'a OAuthRequest,
+    c: &'a ClientCredentials,
+) -> BoxFuture<'a, Result<OAuthTokenResponse, OAuthError>> {
+    Box::pin(s.issue_device_code_token(r, c))
+}
+
+fn token_exchange_grant<'a>(
+    s: &'a OAuthServerService,
+    r: &'a OAuthRequest,
+    c: &'a ClientCredentials,
+) -> BoxFuture<'a, Result<OAuthTokenResponse, OAuthError>> {
+    Box::pin(s.issue_exchanged_token(r, c))
+}
+
 /// The grants this server speaks, keyed by `grant_type`; later grants add a line each.
 const GRANTS: &[(&str, GrantHandler)] = &[
+    (
+        "urn:ietf:params:oauth:grant-type:token-exchange",
+        token_exchange_grant,
+    ),
+    (
+        "urn:ietf:params:oauth:grant-type:device_code",
+        device_code_grant,
+    ),
     ("authorization_code", authorization_code_grant),
     ("client_credentials", client_credentials_grant),
     ("refresh_token", refresh_token_grant),
@@ -287,6 +312,7 @@ impl OAuthServerService {
             expires_in: minted.expires_in,
             refresh_token: minted.refresh.as_ref().map(|(_, token)| token.clone()),
             scopes: scopes.to_vec(),
+            issued_token_type: None,
         }
     }
 
@@ -305,6 +331,14 @@ impl OAuthServerService {
         &self,
         spec: IssueSpec<'_>,
     ) -> Result<OAuthTokenResponse, OAuthError> {
+        self.issue_access_with_id(spec).await.map(|(r, _)| r)
+    }
+
+    /// [`Self::issue_access`] plus the new token's row id.
+    pub(crate) async fn issue_access_with_id(
+        &self,
+        spec: IssueSpec<'_>,
+    ) -> Result<(OAuthTokenResponse, Uuid), OAuthError> {
         for _ in 0..MINT_ATTEMPTS {
             let minted = self.build_tokens(&spec, false);
             if self
@@ -314,7 +348,7 @@ impl OAuthServerService {
                 .map_err(server_error)?
             {
                 self.issued_event(&minted);
-                return Ok(Self::response_of(&minted, &spec.scopes));
+                return Ok((Self::response_of(&minted, &spec.scopes), minted.access.id));
             }
         }
         Err(OAuthError::ServerError)
@@ -543,6 +577,9 @@ impl OAuthServerService {
         Ok(())
     }
 }
+
+pub use device::{OAuthDeviceAuthorization, OAuthDeviceCodeRequest};
+pub use exchange::{ACCESS_TOKEN_TYPE, TOKEN_EXCHANGE_GRANT};
 
 pub use authorization_code::{
     AuthorizeError, AuthorizeParams, OAuthAuthorizationCode, OAuthAuthorizationRequest,

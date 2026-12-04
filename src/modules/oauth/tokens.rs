@@ -6,6 +6,7 @@ use crate::secret::Secret;
 
 pub(crate) const ACCESS_PREFIX: &str = "spoat_";
 pub(crate) const REFRESH_PREFIX: &str = "sport_";
+pub(crate) const DEVICE_PREFIX: &str = "spdc_";
 /// A presented token longer than this is malformed and never reaches the store.
 pub(crate) const MAX_TOKEN_BYTES: usize = 256;
 const PUBLIC_RANDOM_CHARS: usize = 24;

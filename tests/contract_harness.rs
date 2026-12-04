@@ -271,20 +271,48 @@ fn harness_binds_loopback_only() {
 #[tokio::test(flavor = "multi_thread")]
 async fn chunked_oversize_body_is_json_413_over_a_real_socket() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let port = {
-        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        l.local_addr().unwrap().port()
-    };
-    let app = contract_app_for(
-        ContractFlags::default(),
-        &format!("http://127.0.0.1:{port}"),
-        "body",
-    );
-    let server = tokio::spawn(async move { app.serve(("127.0.0.1", port)).await });
-    let mut stream = loop {
-        match tokio::net::TcpStream::connect(("127.0.0.1", port)).await {
-            Ok(s) => break s,
-            Err(_) => tokio::time::sleep(std::time::Duration::from_millis(50)).await,
+    // The framework binds the address itself, so a port picked by binding port 0 can be taken
+    // by someone else before the server gets it: pick again when the server answers
+    // address-in-use, and never wait for a connection without a limit.
+    let mut attempt = 0;
+    let (mut stream, server) = loop {
+        attempt += 1;
+        let port = {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            l.local_addr().unwrap().port()
+        };
+        let app = contract_app_for(
+            ContractFlags::default(),
+            &format!("http://127.0.0.1:{port}"),
+            "body",
+        );
+        let server = tokio::spawn(async move { app.serve(("127.0.0.1", port)).await });
+        let connect = async {
+            loop {
+                if server.is_finished() {
+                    return None;
+                }
+                if let Ok(s) = tokio::net::TcpStream::connect(("127.0.0.1", port)).await {
+                    return Some(s);
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+        };
+        match tokio::time::timeout(std::time::Duration::from_secs(10), connect).await {
+            Ok(Some(stream)) => break (stream, server),
+            Ok(None) => {
+                // the server stopped: only an address-in-use start is worth another try
+                let result = server.await;
+                assert!(
+                    attempt < 5
+                        && matches!(&result, Ok(Err(e)) if e.kind() == std::io::ErrorKind::AddrInUse),
+                    "the harness server stopped: {result:?}"
+                );
+            }
+            Err(_) => {
+                server.abort();
+                panic!("the harness server never accepted a connection");
+            }
         }
     };
     let chunk = "a".repeat(8 * 1024);

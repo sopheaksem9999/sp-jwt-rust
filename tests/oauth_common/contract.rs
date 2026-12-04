@@ -5,10 +5,12 @@
 use std::future::Future;
 use std::sync::Arc;
 
-use sp_jwt_rust::modules::oauth::{OAuthClientStore, OAuthGrantStore, OAuthTokenStore};
+use sp_jwt_rust::modules::oauth::{
+    DeviceCodePatch, DeviceStatus, OAuthClientStore, OAuthGrantStore, OAuthTokenStore,
+};
 use uuid::Uuid;
 
-use super::{NOW, access_row, client_row, code_row, consent_row, id, refresh_row};
+use super::{NOW, access_row, client_row, code_row, consent_row, device_row, id, refresh_row};
 
 #[derive(Clone)]
 pub struct Stores {
@@ -606,4 +608,360 @@ pub async fn prune_deletes_refresh_before_access_in_chunks_and_dry_run_counts_on
         .unwrap();
     assert_eq!((again.access, again.refresh), (0, 0));
     let _: Uuid = id(0);
+}
+
+// ---- device codes (SPAPI-47b Task 10) -----------------------------------------------------
+
+pub async fn device_insert_find_public_id_unique_exact_and_debug_hides_hashes(s: Stores) {
+    let row = device_row(1, 1, "spdc_abcdefabcdefabcdefabcdef", &"f".repeat(64));
+    assert!(s.grants.insert_device_code(row.clone()).await.unwrap());
+    let found = s
+        .grants
+        .find_device_by_public_id("spdc_abcdefabcdefabcdefabcdef")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(found, row);
+    for hidden in [&row.device_secret_hash, &row.user_code_hash] {
+        assert!(
+            !format!("{found:?}").contains(hidden.as_str()),
+            "Debug hides hashes"
+        );
+    }
+    // exact: a case variant is another (absent) id
+    assert!(
+        s.grants
+            .find_device_by_public_id("SPDC_ABCDEFABCDEFABCDEFABCDEF")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    // a taken public id stores nothing and says so; another id is fine
+    let clash = device_row(2, 1, "spdc_abcdefabcdefabcdefabcdef", &"a".repeat(64));
+    assert!(!s.grants.insert_device_code(clash).await.unwrap());
+    assert!(
+        s.grants
+            .find_device_by_public_id("spdc_nope")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let other = device_row(3, 1, "spdc_bbbbbbbbbbbbbbbbbbbbbbbb", &"b".repeat(64));
+    assert!(s.grants.insert_device_code(other).await.unwrap());
+}
+
+pub async fn device_find_pending_by_user_code_hash_is_pending_unexpired_unconsumed_and_unambiguous(
+    s: Stores,
+) {
+    let hash = "1".repeat(64);
+    let live = device_row(1, 1, "spdc_live", &hash);
+    s.grants.insert_device_code(live.clone()).await.unwrap();
+    let found = s
+        .grants
+        .find_pending_by_user_code_hash(&hash, NOW)
+        .await
+        .unwrap();
+    assert_eq!(found, Some(live));
+    assert!(
+        s.grants
+            .find_pending_by_user_code_hash(&"2".repeat(64), NOW)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    // expiry: `expires_at > now`
+    assert!(
+        s.grants
+            .find_pending_by_user_code_hash(&hash, NOW + 899)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        s.grants
+            .find_pending_by_user_code_hash(&hash, NOW + 900)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    // approved, denied and consumed rows are not pending
+    for (n, status, consumed) in [
+        (2u128, DeviceStatus::Approved, None),
+        (3, DeviceStatus::Denied, None),
+        (4, DeviceStatus::Pending, Some(NOW)),
+    ] {
+        let h = format!("{n}").repeat(64);
+        let mut row = device_row(n, 1, &format!("spdc_s{n}"), &h);
+        row.status = status;
+        row.consumed_at = consumed;
+        s.grants.insert_device_code(row).await.unwrap();
+        assert!(
+            s.grants
+                .find_pending_by_user_code_hash(&h, NOW)
+                .await
+                .unwrap()
+                .is_none(),
+            "{status:?} {consumed:?}"
+        );
+    }
+    // two pending rows with one hash are ambiguous: neither is returned
+    let twin = device_row(5, 2, "spdc_twin", &hash);
+    s.grants.insert_device_code(twin).await.unwrap();
+    assert!(
+        s.grants
+            .find_pending_by_user_code_hash(&hash, NOW)
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+pub async fn device_count_pending_for_client_counts_only_live_pending_rows_of_that_client(
+    s: Stores,
+) {
+    for n in 1..=3u128 {
+        let row = device_row(n, 1, &format!("spdc_c{n}"), &format!("{n:064}"));
+        s.grants.insert_device_code(row).await.unwrap();
+    }
+    let mut expired = device_row(4, 1, "spdc_c4", &format!("{:064}", 4));
+    expired.expires_at = NOW;
+    let mut approved = device_row(5, 1, "spdc_c5", &format!("{:064}", 5));
+    approved.status = DeviceStatus::Approved;
+    let mut consumed = device_row(6, 1, "spdc_c6", &format!("{:064}", 6));
+    consumed.consumed_at = Some(NOW);
+    let foreign = device_row(7, 2, "spdc_c7", &format!("{:064}", 7));
+    for row in [expired, approved, consumed, foreign] {
+        s.grants.insert_device_code(row).await.unwrap();
+    }
+    assert_eq!(
+        s.grants.count_pending_for_client(id(1), NOW).await.unwrap(),
+        3
+    );
+    assert_eq!(
+        s.grants.count_pending_for_client(id(2), NOW).await.unwrap(),
+        1
+    );
+    assert_eq!(
+        s.grants.count_pending_for_client(id(3), NOW).await.unwrap(),
+        0
+    );
+    assert_eq!(
+        s.grants
+            .count_pending_for_client(id(1), NOW + 900)
+            .await
+            .unwrap(),
+        0,
+        "expired by then"
+    );
+}
+
+pub async fn device_cas_changes_only_the_patched_fields_for_exactly_one_caller(s: Stores) {
+    let row = device_row(1, 1, "spdc_cas", &"c".repeat(64));
+    s.grants.insert_device_code(row.clone()).await.unwrap();
+    // approve: status, user and scopes change; everything else stays
+    let patch = DeviceCodePatch {
+        status: Some(DeviceStatus::Approved),
+        user: Some(("user".into(), "42".into())),
+        scopes: Some(vec!["orders:read".into()]),
+        ..DeviceCodePatch::default()
+    };
+    assert!(s.grants.cas_device_code(&row, patch.clone()).await.unwrap());
+    let now = s
+        .grants
+        .find_device_by_public_id("spdc_cas")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(now.status, DeviceStatus::Approved);
+    assert_eq!(
+        (now.user_type.as_deref(), now.user_id.as_deref()),
+        (Some("user"), Some("42"))
+    );
+    assert_eq!(
+        (
+            now.interval_seconds,
+            now.last_polled_at,
+            now.consumed_at,
+            now.expires_at
+        ),
+        (5, None, None, NOW + 900)
+    );
+    assert_eq!(
+        (&now.device_secret_hash, &now.user_code_hash, now.client_id),
+        (&row.device_secret_hash, &row.user_code_hash, row.client_id)
+    );
+    // the same `before` is stale now: it loses and changes nothing
+    assert!(!s.grants.cas_device_code(&row, patch).await.unwrap());
+    // a poll: last_polled_at from NULL, then from a value, then the interval, then consume
+    let polled = DeviceCodePatch {
+        last_polled_at: Some(NOW + 1),
+        ..DeviceCodePatch::default()
+    };
+    assert!(
+        s.grants
+            .cas_device_code(&now, polled.clone())
+            .await
+            .unwrap()
+    );
+    let stale_null = now.clone();
+    assert!(
+        !s.grants
+            .cas_device_code(&stale_null, polled.clone())
+            .await
+            .unwrap(),
+        "before said never polled, but it was"
+    );
+    let now = s
+        .grants
+        .find_device_by_public_id("spdc_cas")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(now.last_polled_at, Some(NOW + 1));
+    let mut wrong_time = now.clone();
+    wrong_time.last_polled_at = Some(NOW + 2);
+    assert!(
+        !s.grants
+            .cas_device_code(&wrong_time, polled.clone())
+            .await
+            .unwrap()
+    );
+    let slow = DeviceCodePatch {
+        interval_seconds: Some(10),
+        last_polled_at: Some(NOW + 3),
+        ..DeviceCodePatch::default()
+    };
+    let mut wrong_interval = now.clone();
+    wrong_interval.interval_seconds = 6;
+    assert!(
+        !s.grants
+            .cas_device_code(&wrong_interval, slow.clone())
+            .await
+            .unwrap()
+    );
+    assert!(s.grants.cas_device_code(&now, slow).await.unwrap());
+    let now = s
+        .grants
+        .find_device_by_public_id("spdc_cas")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (now.interval_seconds, now.last_polled_at),
+        (10, Some(NOW + 3))
+    );
+    // a wrong status in `before` loses
+    let mut wrong_status = now.clone();
+    wrong_status.status = DeviceStatus::Pending;
+    let consume = DeviceCodePatch {
+        consumed_at: Some(NOW + 4),
+        ..DeviceCodePatch::default()
+    };
+    assert!(
+        !s.grants
+            .cas_device_code(&wrong_status, consume.clone())
+            .await
+            .unwrap()
+    );
+    assert!(
+        s.grants
+            .cas_device_code(&now, consume.clone())
+            .await
+            .unwrap()
+    );
+    // a consumed code never changes again, whatever `before` says
+    let done = s
+        .grants
+        .find_device_by_public_id("spdc_cas")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(done.consumed_at, Some(NOW + 4));
+    assert!(!s.grants.cas_device_code(&done, polled).await.unwrap());
+    let mut lying = done.clone();
+    lying.consumed_at = None;
+    assert!(!s.grants.cas_device_code(&lying, consume).await.unwrap());
+    // an unknown row never wins
+    let ghost = device_row(9, 1, "spdc_ghost", &"9".repeat(64));
+    let deny = DeviceCodePatch {
+        status: Some(DeviceStatus::Denied),
+        ..DeviceCodePatch::default()
+    };
+    assert!(!s.grants.cas_device_code(&ghost, deny).await.unwrap());
+}
+
+pub async fn device_cas_one_winner_among_fifty_concurrent_callers(s: Stores) {
+    let row = device_row(1, 1, "spdc_race", &"d".repeat(64));
+    s.grants.insert_device_code(row.clone()).await.unwrap();
+    let grants = s.grants.clone();
+    let wins = fifty(|n| {
+        let (grants, row) = (grants.clone(), row.clone());
+        async move {
+            let patch = DeviceCodePatch {
+                status: Some(if n % 2 == 0 {
+                    DeviceStatus::Approved
+                } else {
+                    DeviceStatus::Denied
+                }),
+                ..DeviceCodePatch::default()
+            };
+            grants.cas_device_code(&row, patch).await.unwrap()
+        }
+    })
+    .await;
+    assert_eq!(wins.iter().filter(|w| **w).count(), 1);
+    let done = s
+        .grants
+        .find_device_by_public_id("spdc_race")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_ne!(done.status, DeviceStatus::Pending);
+}
+
+pub async fn device_prune_deletes_expired_codes_and_dry_run_counts_only(s: Stores) {
+    for n in 1..=5u128 {
+        let mut row = device_row(n, 1, &format!("spdc_p{n}"), &format!("{n:064}"));
+        if n <= 3 {
+            row.expires_at = NOW - 1000;
+        }
+        s.grants.insert_device_code(row).await.unwrap();
+    }
+    let dry = s.grants.prune(NOW - 500, 2, true).await.unwrap();
+    assert_eq!(dry.device_codes, 3);
+    assert!(
+        s.grants
+            .find_device_by_public_id("spdc_p1")
+            .await
+            .unwrap()
+            .is_some()
+    );
+    let done = s.grants.prune(NOW - 500, 2, false).await.unwrap();
+    assert_eq!(done.device_codes, 3);
+    for n in 1..=3 {
+        assert!(
+            s.grants
+                .find_device_by_public_id(&format!("spdc_p{n}"))
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+    for n in 4..=5 {
+        assert!(
+            s.grants
+                .find_device_by_public_id(&format!("spdc_p{n}"))
+                .await
+                .unwrap()
+                .is_some()
+        );
+    }
+    assert_eq!(
+        s.grants
+            .prune(NOW - 500, 2, false)
+            .await
+            .unwrap()
+            .device_codes,
+        0
+    );
 }
