@@ -55,6 +55,12 @@ async fn live_rows(user: &str) -> usize {
 /// Rotations of several sessions race one device-wide revoke: whatever interleaving wins, no
 /// live access or refresh row of the device may be left once the revoke returned.
 async fn revoke_device_rotation_race(jitter: bool, iterations: usize) {
+    revoke_device_rotation_race_with(jitter, false, iterations).await;
+}
+
+/// `spin`: stagger each racer by a random number of scheduler yields instead of sleeps, which
+/// lands the revoke between individual statements of a rotation.
+async fn revoke_device_rotation_race_with(jitter: bool, spin: bool, iterations: usize) {
     let s = Arc::new(SqlTokenStore::new(None));
     for _ in 0..iterations {
         let device = format!("dev-{}", tag());
@@ -73,6 +79,11 @@ async fn revoke_device_rotation_race(jitter: bool, iterations: usize) {
                     (s.clone(), barrier.clone(), device.clone(), user.clone());
                 handles.push(laravel::task::spawn(async move {
                     barrier.wait().await;
+                    if spin {
+                        for _ in 0..(uuid::Uuid::new_v4().as_u128() % 40) {
+                            tokio::task::yield_now().await;
+                        }
+                    }
                     if jitter {
                         let pause = uuid::Uuid::new_v4().as_u128() % 3000;
                         tokio::time::sleep(std::time::Duration::from_micros(pause as u64)).await;
@@ -89,11 +100,22 @@ async fn revoke_device_rotation_race(jitter: bool, iterations: usize) {
             let (s, barrier, device) = (s.clone(), barrier.clone(), device.clone());
             laravel::task::spawn(async move {
                 barrier.wait().await;
+                if spin {
+                    for _ in 0..(uuid::Uuid::new_v4().as_u128() % 40) {
+                        tokio::task::yield_now().await;
+                    }
+                }
                 if jitter {
                     let pause = uuid::Uuid::new_v4().as_u128() % 4500;
                     tokio::time::sleep(std::time::Duration::from_micros(pause as u64)).await;
                 }
-                s.revoke_device(&device, NOW + 10).await.unwrap();
+                // a revoke that lost a deadlock more often than the store retries is itself
+                // retryable (`DeviceService::revoke` finishes the sweep on a retry)
+                let mut attempt = 0;
+                while let Err(error) = s.revoke_device(&device, NOW + 10).await {
+                    attempt += 1;
+                    assert!(attempt < 20, "revoke kept failing: {error}");
+                }
             })
         };
         for handle in handles {
@@ -263,4 +285,31 @@ async fn mysql_device_revoke_and_rotations_race_without_resurrecting_a_session(a
     app.command("migrate").await.assert_successful();
     revoke_device_rotation_race(true, 200).await;
     revoke_device_rotation_race(false, 200).await;
+}
+
+/// The race under READ COMMITTED, where InnoDB takes no gap locks and the explicit
+/// `SELECT ... FOR UPDATE` is what keeps a rotation from outliving a revoke. Start the server
+/// (or `SET GLOBAL transaction_isolation = 'READ-COMMITTED'` before the pool opens its
+/// connections) so every connection is READ COMMITTED; the test refuses to run otherwise.
+/// PostgreSQL's default is already READ COMMITTED, so its race test above covers it.
+#[ignore = "needs SP_JWT_TEST_MYSQL_URL on a READ COMMITTED server"]
+#[laravel::test(app = mysql)]
+async fn mysql_device_revoke_race_under_read_committed(app: Application) {
+    app.command("migrate").await.assert_successful();
+    let rows = laravel::db::default_connection()
+        .unwrap()
+        .query(laravel::db::sqlx::AssertSqlSafe(
+            "SELECT @@transaction_isolation AS level".to_owned(),
+        ))
+        .select()
+        .await
+        .unwrap();
+    let level = format!("{:?}", rows.first().expect("one row"));
+    assert!(
+        level.contains("READ-COMMITTED"),
+        "connections are not READ COMMITTED: {level}"
+    );
+    revoke_device_rotation_race(true, 400).await;
+    revoke_device_rotation_race(false, 400).await;
+    revoke_device_rotation_race_with(false, true, 800).await;
 }
