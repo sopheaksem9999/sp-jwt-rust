@@ -10,9 +10,11 @@ use crate::provider::SpJwtServices;
 
 pub mod env_file;
 pub mod fs;
+mod install;
 #[cfg(feature = "jwks")]
 mod jwks;
 mod keys;
+mod setup;
 pub mod validate;
 
 use validate::{BoundServices, ValidationContext, validation_report};
@@ -25,6 +27,8 @@ pub struct ProjectRoot(pub std::path::PathBuf);
 pub fn register_commands(commands: &mut Commands) {
     commands.add::<Validate>();
     commands.add::<keys::Keys>();
+    commands.add::<install::Install>();
+    commands.add::<setup::Setup>();
     #[cfg(feature = "jwks")]
     commands.add::<jwks::Jwks>();
 }
@@ -76,3 +80,8 @@ pub(crate) fn print_report(console: &mut Console, report: &validate::ValidationR
         console.line("[ok] configuration is valid");
     }
 }
+
+/// Names of the migrations this package registered with the host migrator (`sp-jwt:install`
+/// lists them).
+#[derive(Debug, Clone)]
+pub struct PackageMigrations(pub Vec<&'static str>);

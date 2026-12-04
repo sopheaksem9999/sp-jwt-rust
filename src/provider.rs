@@ -600,7 +600,12 @@ impl SpJwtRustServiceProvider {
 
 /// Commands that must work before anything is configured: they create the first key pair or
 /// report what is missing, so `boot()` does not refuse to start for them.
-const BOOTSTRAP_COMMANDS: [&str; 2] = ["sp-jwt:keys", "sp-jwt:validate"];
+const BOOTSTRAP_COMMANDS: [&str; 4] = [
+    "sp-jwt:keys",
+    "sp-jwt:validate",
+    "sp-jwt:install",
+    "sp-jwt:setup",
+];
 
 /// Whether `args` (program name first) invoke one of [`BOOTSTRAP_COMMANDS`]: the first
 /// argument after the program that is not an option.
@@ -652,8 +657,11 @@ impl ServiceProvider for SpJwtRustServiceProvider {
             return;
         }
         // The package's migrations, run by `migrate` with the host's.
-        app.migrations()
-            .add(laravel::db::migrations!("database/migrations"));
+        let package_migrations = laravel::db::migrations!("database/migrations");
+        app.instance(crate::console::PackageMigrations(
+            package_migrations.by_name().keys().copied().collect(),
+        ));
+        app.migrations().add(package_migrations);
 
         let config = app.config().section::<SpJwtConfig>().clone();
         let clock: Arc<dyn Clock> = self
