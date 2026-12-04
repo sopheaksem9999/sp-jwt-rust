@@ -10,7 +10,7 @@ use sp_jwt_rust::testing::JwtTokenTestHelper;
 use sp_jwt_rust::{AccessTokenAuthenticator, AppEnv, SpJwtError};
 
 #[tokio::test]
-async fn device_token_has_device_scope_and_authenticates_on_authenticate_device() {
+async fn device_token_has_device_scope_and_authenticates_as_a_live_device() {
     let rig = device_rig();
     let helper = JwtTokenTestHelper::new(
         rig.tokens.clone(),
