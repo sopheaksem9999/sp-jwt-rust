@@ -3,7 +3,7 @@
 mod oauth_common;
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use laravel::testing::prelude::*;
 use oauth_common::contract::fifty;
@@ -39,6 +39,14 @@ struct SpyGrants {
     fail_find_pending: AtomicBool,
     fail_count: AtomicBool,
     fail_insert: AtomicBool,
+    /// How many pending user-code lookups reached the store.
+    find_pending_calls: AtomicUsize,
+    /// The next compare-and-set answers "lost" without running.
+    cas_lost_once: AtomicBool,
+    /// Every compare-and-set answers "lost".
+    cas_lost_always: AtomicBool,
+    /// The next pending lookup is followed by a device poll of the found row.
+    poll_after_find: AtomicBool,
 }
 
 impl SpyGrants {
@@ -50,6 +58,10 @@ impl SpyGrants {
             fail_find_pending: AtomicBool::new(false),
             fail_count: AtomicBool::new(false),
             fail_insert: AtomicBool::new(false),
+            find_pending_calls: AtomicUsize::new(0),
+            cas_lost_once: AtomicBool::new(false),
+            cas_lost_always: AtomicBool::new(false),
+            poll_after_find: AtomicBool::new(false),
         })
     }
 }
@@ -127,8 +139,27 @@ impl OAuthGrantStore for SpyGrants {
         h: &'a str,
         n: i64,
     ) -> BoxFuture<'a, SpJwtResult<Option<OAuthDeviceCodeRecord>>> {
+        self.find_pending_calls.fetch_add(1, Ordering::SeqCst);
         if let Some(e) = down(&self.fail_find_pending) {
             return Box::pin(async move { Err(e) });
+        }
+        if self.poll_after_find.swap(false, Ordering::SeqCst) {
+            let inner = self.inner.clone();
+            return Box::pin(async move {
+                let row = inner.find_pending_by_user_code_hash(h, n).await?;
+                if let Some(r) = &row {
+                    inner
+                        .cas_device_code(
+                            r,
+                            DeviceCodePatch {
+                                last_polled_at: Some(n),
+                                ..DeviceCodePatch::default()
+                            },
+                        )
+                        .await?;
+                }
+                Ok(row)
+            });
         }
         self.inner.find_pending_by_user_code_hash(h, n)
     }
@@ -145,6 +176,11 @@ impl OAuthGrantStore for SpyGrants {
     ) -> BoxFuture<'a, SpJwtResult<bool>> {
         if let Some(e) = down(&self.fail_cas) {
             return Box::pin(async move { Err(e) });
+        }
+        if self.cas_lost_always.load(Ordering::SeqCst)
+            || self.cas_lost_once.swap(false, Ordering::SeqCst)
+        {
+            return Box::pin(async { Ok(false) });
         }
         self.inner.cas_device_code(before, after)
     }
@@ -843,16 +879,25 @@ async fn approver_can_narrow_scope_but_not_widen() {
             .unwrap_err(),
         OAuthError::InvalidScope
     );
-    // empty consent scopes mean "all that was asked" (PHP: none)
-    e.svc
-        .approve_device_code(
-            &auth.user_code,
-            &User("42"),
-            Some(OAuthConsentContext::default()),
-            "k4",
-        )
-        .await
-        .unwrap();
+    // a supplied consent with no scopes approves nothing: invalid_scope, never "everything"
+    for key in ["k4", "k5"] {
+        let ctx = OAuthConsentContext::default();
+        assert_eq!(
+            e.svc
+                .approve_device_code(&auth.user_code, &User("42"), Some(ctx), key)
+                .await
+                .unwrap_err(),
+            OAuthError::InvalidScope
+        );
+    }
+    assert_eq!(
+        e.poll(auth.device_code.expose()).await.unwrap_err(),
+        OAuthError::AuthorizationPending,
+        "nothing was approved"
+    );
+    // no consent at all means "as requested" (PHP)
+    e.rig.clock.advance(10);
+    e.approve(&auth.user_code, "k6").await.unwrap();
     let tokens = e.poll(auth.device_code.expose()).await.unwrap();
     assert_eq!(tokens.scopes, ["orders:read"]);
 }
@@ -1643,4 +1688,217 @@ async fn http_device_authorization_rejects_json_with_non_string_values(app: Appl
 #[allow(dead_code)]
 fn _unused(_: Uuid, _: OAuthConsentRecord) {
     let _ = id(1);
+}
+
+// ---- SPAPI-47b fix round -----------------------------------------------------------------
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_failing_limiter_alone_fails_closed_before_any_lookup() {
+    let e = env().await;
+    let auth = e.request(None).await;
+    // the store is healthy: the limiter is the only thing that fails
+    let svc = service_over(&e.rig, e.grants.clone(), Arc::new(DownLimits), |_| {});
+    let before = e.grants.find_pending_calls.load(Ordering::SeqCst);
+    assert_eq!(
+        svc.resolve_device_user_code(&auth.user_code, "k")
+            .await
+            .unwrap_err(),
+        OAuthError::ServerError
+    );
+    assert_eq!(
+        svc.approve_device_code(&auth.user_code, &User("42"), None, "k")
+            .await
+            .unwrap_err(),
+        OAuthError::ServerError
+    );
+    assert_eq!(
+        svc.deny_device_code(&auth.user_code, None, "k")
+            .await
+            .unwrap_err(),
+        OAuthError::ServerError
+    );
+    assert_eq!(
+        e.grants.find_pending_calls.load(Ordering::SeqCst),
+        before,
+        "no pending lookup was made while the limiter was down"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_lost_compare_and_set_at_poll_issues_nothing() {
+    // approved: the loser of the redemption race must not mint tokens
+    let e = env().await;
+    let auth = e.request(Some("orders:read")).await;
+    e.approve(&auth.user_code, "k").await.unwrap();
+    let before = e.rig.store.token_counts();
+    e.grants.cas_lost_once.store(true, Ordering::SeqCst);
+    assert_eq!(
+        e.poll(auth.device_code.expose()).await.unwrap_err(),
+        OAuthError::InvalidGrant
+    );
+    assert_eq!(e.rig.store.token_counts(), before, "no token was issued");
+    // the code is still redeemable exactly once afterwards
+    assert!(e.poll(auth.device_code.expose()).await.is_ok());
+    assert_eq!(
+        e.rig.store.token_counts().0,
+        before.0 + 1,
+        "one access token for the one redemption"
+    );
+
+    // denied: a lost race is not access_denied (the deny was not consumed by this poll)
+    let denied = e.request(None).await;
+    e.svc
+        .deny_device_code(&denied.user_code, None, "k2")
+        .await
+        .unwrap();
+    e.grants.cas_lost_once.store(true, Ordering::SeqCst);
+    assert_eq!(
+        e.poll(denied.device_code.expose()).await.unwrap_err(),
+        OAuthError::InvalidGrant
+    );
+    assert_eq!(
+        e.poll(denied.device_code.expose()).await.unwrap_err(),
+        OAuthError::AccessDenied
+    );
+
+    // pending: a lost race is slow_down and never tokens
+    let pending = e.request(None).await;
+    let before = e.rig.store.token_counts();
+    e.grants.cas_lost_once.store(true, Ordering::SeqCst);
+    assert_eq!(
+        e.poll(pending.device_code.expose()).await.unwrap_err(),
+        OAuthError::SlowDown
+    );
+    assert_eq!(e.rig.store.token_counts(), before);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn approve_and_deny_that_lose_the_compare_and_set_say_invalid_grant_and_emit_nothing() {
+    let e = env().await;
+    let auth = e.request(Some("orders:read")).await;
+    e.rig.events.clear();
+    e.grants.cas_lost_always.store(true, Ordering::SeqCst);
+    assert_eq!(
+        e.svc
+            .approve_device_code(&auth.user_code, &User("42"), None, "k")
+            .await
+            .unwrap_err(),
+        OAuthError::InvalidGrant
+    );
+    assert_eq!(
+        e.svc
+            .deny_device_code(&auth.user_code, Some(&User("42")), "k2")
+            .await
+            .unwrap_err(),
+        OAuthError::InvalidGrant
+    );
+    let events = e.rig.events.events();
+    assert!(
+        events.iter().all(|ev| !matches!(
+            ev,
+            SpJwtEvent::OAuthDeviceCodeApproved { .. } | SpJwtEvent::OAuthDeviceCodeDenied { .. }
+        )),
+        "{events:?}"
+    );
+    // the row is untouched: it is still pending
+    e.grants.cas_lost_always.store(false, Ordering::SeqCst);
+    assert_eq!(
+        e.poll(auth.device_code.expose()).await.unwrap_err(),
+        OAuthError::AuthorizationPending
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_poll_between_the_lookup_and_the_approval_does_not_lose_the_approval() {
+    let e = env().await;
+    let auth = e.request(Some("orders:read")).await;
+    e.grants.poll_after_find.store(true, Ordering::SeqCst);
+    e.approve(&auth.user_code, "k")
+        .await
+        .expect("approved despite the poll");
+    assert!(
+        e.rig
+            .events
+            .events()
+            .iter()
+            .any(|ev| matches!(ev, SpJwtEvent::OAuthDeviceCodeApproved { .. }))
+    );
+    e.rig.clock.advance(10);
+    assert_eq!(
+        e.poll(auth.device_code.expose()).await.unwrap().scopes,
+        ["orders:read"]
+    );
+    // the same for deny
+    let other = e.request(None).await;
+    e.grants.poll_after_find.store(true, Ordering::SeqCst);
+    e.svc
+        .deny_device_code(&other.user_code, None, "k2")
+        .await
+        .expect("denied despite the poll");
+    e.rig.clock.advance(10);
+    assert_eq!(
+        e.poll(other.device_code.expose()).await.unwrap_err(),
+        OAuthError::AccessDenied
+    );
+    // and a throttle slot was spent once per attempt, not once per retry
+    let key_hits = e
+        .limits
+        .keys()
+        .into_iter()
+        .filter(|k| k.ends_with(":k"))
+        .count();
+    assert_eq!(key_hits, 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn right_codes_do_not_fill_the_global_miss_bucket() {
+    let e = env().await;
+    let auth = e.request(None).await;
+    // more right codes than the global cap of misses: each one gives its global hit back
+    for i in 0..1_010 {
+        e.svc
+            .resolve_device_user_code(&auth.user_code, &format!("right-{i}"))
+            .await
+            .unwrap_or_else(|err| panic!("right code {i}: {err:?}"));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_code_of_a_client_without_the_device_grant_cannot_be_resolved_or_approved() {
+    let e = env().await;
+    let plain = e
+        .rig
+        .client(OAuthClientData {
+            name: "no device".into(),
+            allowed_grants: vec!["client_credentials".into()],
+            allowed_scopes: vec!["orders:read".into()],
+            ..OAuthClientData::default()
+        })
+        .await;
+    let hash = e.rig.hasher.hash("BCDFGHJK").hash;
+    let mut row = device_row(88, 1, "spdc_nograntnograntnogrant", &hash);
+    row.client_id = plain.client.id;
+    e.rig.store.insert_device_code(row.clone()).await.unwrap();
+    assert_eq!(
+        e.svc
+            .resolve_device_user_code("BCDF-GHJK", "k1")
+            .await
+            .unwrap_err(),
+        OAuthError::InvalidGrant
+    );
+    assert_eq!(
+        e.svc
+            .approve_device_code("BCDF-GHJK", &User("42"), None, "k2")
+            .await
+            .unwrap_err(),
+        OAuthError::InvalidGrant
+    );
+    let stored = e
+        .rig
+        .store
+        .find_device_by_public_id("spdc_nograntnograntnogrant")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.status, DeviceStatus::Pending, "never approved");
 }

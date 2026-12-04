@@ -369,3 +369,38 @@ async fn boot_refuses_a_bad_oauth_setting_and_only_warns_on_a_lax_one() {
     .await
     .expect("warnings do not stop the boot");
 }
+
+#[test]
+fn the_verification_uri_check_matches_the_runtime_check() {
+    // each of these is refused when a device authorization is built, so boot must refuse them
+    let long = format!("https://issuer.test/{}", "a".repeat(2_100));
+    for uri in [
+        "https://issuer.test\\device",
+        "https:///issuer.test/device",
+        long.as_str(),
+        "https://issuer.test/device#",
+        "http://127.0.0.2/device",
+        "https://user:pw@issuer.test/device",
+        "https://issuer.test/de vice",
+    ] {
+        let mut c = valid_cfg();
+        c.oauth_server.device.enabled = true;
+        c.oauth_server.device.verification_uri = Some(uri.into());
+        let (errors, _, shown) = report(&c, "testing");
+        assert!(
+            errors.contains(&"oauth_server.device.verification_uri"),
+            "{uri}: {errors:?}"
+        );
+        assert!(!shown.contains("pw@"), "{shown}");
+    }
+    for uri in [
+        "https://issuer.test/device",
+        "http://[::1]:8080/device",
+        "http://localhost/d",
+    ] {
+        let mut c = valid_cfg();
+        c.oauth_server.device.enabled = true;
+        c.oauth_server.device.verification_uri = Some(uri.into());
+        assert!(report(&c, "testing").0.is_empty(), "{uri}");
+    }
+}

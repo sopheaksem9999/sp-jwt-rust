@@ -34,6 +34,9 @@ use crate::modules::oauth::util::{has_control, random_from};
 use crate::secret::Secret;
 use crate::security::{LimitSpec, RateReservation};
 
+/// Tries at an approve or deny write that lost to a poll of the same code.
+const CAS_ATTEMPTS: usize = 3;
+
 /// RFC 8628 6.1 (letters without vowels or lookalikes).
 const USER_CODE_ALPHABET: &[u8; 20] = b"BCDFGHJKLMNPQRSTVWXZ";
 const USER_CODE_LEN: usize = 8;
@@ -280,6 +283,45 @@ impl OAuthServerService {
             .ok_or(OAuthError::InvalidGrant)
     }
 
+    /// Moves a still pending, unexpired code on. The compare-and-set also checks the poll
+    /// bookkeeping the row was read with, so a device poll between the lookup and this write
+    /// loses it; approve and deny only care that the code is still pending, so the row is read
+    /// again (a few times at most) and the write retried while that holds.
+    async fn cas_pending(
+        &self,
+        row: &OAuthDeviceCodeRecord,
+        patch: DeviceCodePatch,
+    ) -> Result<bool, OAuthError> {
+        let mut current = row.clone();
+        for _ in 0..CAS_ATTEMPTS {
+            if self
+                .grant_store
+                .cas_device_code(&current, patch.clone())
+                .await
+                .map_err(server_error)?
+            {
+                return Ok(true);
+            }
+            let fresh = self
+                .grant_store
+                .find_device_by_public_id(&row.device_public_id)
+                .await
+                .map_err(server_error)?;
+            match fresh {
+                Some(f)
+                    if f.id == row.id
+                        && f.status == DeviceStatus::Pending
+                        && f.consumed_at.is_none()
+                        && f.expires_at > self.clock.now_unix() =>
+                {
+                    current = f;
+                }
+                _ => return Ok(false),
+            }
+        }
+        Ok(false)
+    }
+
     /// What to show on the verification page after the user typed a code.
     pub async fn resolve_device_user_code(
         &self,
@@ -296,8 +338,8 @@ impl OAuthServerService {
         })
     }
 
-    /// The user approved. `consent` can only narrow the scopes the device asked for (empty means
-    /// all of them); claims cannot be carried by a device token and are refused.
+    /// The user approved. `consent` can only narrow the scopes the device asked for (an empty list is
+    /// `invalid_scope`; no consent at all means all of them); claims cannot be carried by a device token and are refused.
     pub async fn approve_device_code(
         &self,
         user_code: &str,
@@ -313,8 +355,11 @@ impl OAuthServerService {
         }
         let row = self.pending_for_user_code(user_code, throttle_key).await?;
         let client = self.device_client(&row).await?;
-        let scopes = match consent.as_ref().filter(|c| !c.scopes.is_empty()) {
+        // A missing consent means "as requested" (PHP). A supplied one can only narrow, and an
+        // empty list is a refusal, never "everything": a user who ticked nothing approves nothing.
+        let scopes = match consent.as_ref() {
             None => row.scopes.clone(),
+            Some(c) if c.scopes.is_empty() => return Err(OAuthError::InvalidScope),
             Some(c) => {
                 let narrowed = OAuthScopeRepository::validate_for_client(&client, &c.scopes)?;
                 if !narrowed.iter().all(|s| row.scopes.contains(s)) {
@@ -324,8 +369,7 @@ impl OAuthServerService {
             }
         };
         let won = self
-            .grant_store
-            .cas_device_code(
+            .cas_pending(
                 &row,
                 DeviceCodePatch {
                     status: Some(DeviceStatus::Approved),
@@ -334,8 +378,7 @@ impl OAuthServerService {
                     ..DeviceCodePatch::default()
                 },
             )
-            .await
-            .map_err(server_error)?;
+            .await?;
         if !won {
             return Err(OAuthError::InvalidGrant);
         }
@@ -358,16 +401,14 @@ impl OAuthServerService {
         self.assert_device_enabled()?;
         let row = self.pending_for_user_code(user_code, throttle_key).await?;
         let won = self
-            .grant_store
-            .cas_device_code(
+            .cas_pending(
                 &row,
                 DeviceCodePatch {
                     status: Some(DeviceStatus::Denied),
                     ..DeviceCodePatch::default()
                 },
             )
-            .await
-            .map_err(server_error)?;
+            .await?;
         if !won {
             return Err(OAuthError::InvalidGrant);
         }

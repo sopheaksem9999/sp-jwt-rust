@@ -1,36 +1,9 @@
 //! `oauth_server` checks. Messages name config keys only, never values.
 
-use url::Url;
-
 use super::ValidationContext;
 use crate::config::{ConfigIssue, StoreKind};
 use crate::http::valid_route_prefix;
-
-/// A device verification page a person types into must be https (or a loopback http host for
-/// development), with a host and no credentials or fragment.
-fn valid_verification_uri(uri: &str) -> bool {
-    if uri.is_empty() || uri.chars().any(|c| c.is_control() || c.is_whitespace()) {
-        return false;
-    }
-    let Ok(url) = Url::parse(uri) else {
-        return false;
-    };
-    let host_ok = match url.scheme() {
-        "https" => true,
-        "http" => match url.host() {
-            Some(url::Host::Domain(d)) => d.eq_ignore_ascii_case("localhost"),
-            Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
-            Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
-            None => false,
-        },
-        _ => false,
-    };
-    host_ok
-        && url.host_str().is_some()
-        && url.username().is_empty()
-        && url.password().is_none()
-        && url.fragment().is_none()
-}
+use crate::modules::oauth::valid_redirect_uri;
 
 pub(super) fn check(ctx: &ValidationContext, out: &mut Vec<ConfigIssue>) {
     let cfg = &ctx.cfg.oauth_server;
@@ -105,11 +78,11 @@ pub(super) fn check(ctx: &ValidationContext, out: &mut Vec<ConfigIssue>) {
         if !device
             .verification_uri
             .as_deref()
-            .is_some_and(valid_verification_uri)
+            .is_some_and(valid_redirect_uri)
         {
             out.push(ConfigIssue::error(
                 "oauth_server.device.verification_uri",
-                "must be an https URL (http only for a loopback host) without credentials or a fragment",
+                "must be a URL the server accepts as a redirect target: https (http only for localhost, 127.0.0.1 or [::1]), no credentials, fragment or backslash, at most 2048 bytes",
             ));
         }
         if !(1..=60).contains(&device.interval_seconds) {

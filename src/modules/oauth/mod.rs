@@ -18,6 +18,7 @@ mod tokens;
 mod util;
 
 pub use client_auth::{ClientCredentials, MAX_CLIENT_ID_BYTES, client_credentials};
+pub(crate) use clients::valid_redirect_uri;
 pub use clients::{
     GRANT_AUTHORIZATION_CODE, GRANT_CLIENT_CREDENTIALS, GRANT_DEVICE_CODE, GRANT_REFRESH_TOKEN,
     GRANT_TOKEN_EXCHANGE, MAX_REDIRECT_URI_BYTES, MAX_REDIRECT_URIS, OAuthClientData,
