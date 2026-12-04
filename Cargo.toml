@@ -286,3 +286,8 @@ required-features = ["testing", "devices"]
 [[test]]
 name = "token_store_device_live"
 required-features = ["devices"]
+
+# SPAPI-47a (OAuth 2.0 authorization server core).
+[[test]]
+name = "oauth_protocol"
+required-features = ["oauth-server"]

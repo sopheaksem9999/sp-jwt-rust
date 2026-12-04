@@ -10,6 +10,8 @@ pub mod devices;
 pub mod first_factor;
 #[cfg(feature = "mfa")]
 pub mod mfa;
+#[cfg(feature = "oauth-server")]
+pub mod oauth;
 #[cfg(any(feature = "mfa", feature = "first-factor-otp"))]
 pub mod otp;
 #[cfg(feature = "sessions")]
