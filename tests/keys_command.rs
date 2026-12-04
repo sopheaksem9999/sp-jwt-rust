@@ -1,7 +1,6 @@
 //! SPAPI-39 Task 5: `sp-jwt:keys`, `sp-jwt:jwks`, provider key bindings, key validation.
 
 use std::path::PathBuf;
-use std::sync::Arc;
 
 use laravel::testing::prelude::*;
 use serde_json::Value;
@@ -9,8 +8,7 @@ use sp_jwt_rust::console::validate::{BoundServices, ValidationContext, validatio
 use sp_jwt_rust::testing::{second_rsa_test_keys, test_builder, test_config, test_keys};
 use sp_jwt_rust::token::{JwtCodec, NewAccessClaims};
 use sp_jwt_rust::{
-    AppEnv, ConfigSigningKeyRepository, FixedClock, SigningKeyRepository, SpAlgorithm, SpJwtConfig,
-    SpJwtRustServiceProvider, StoreKind,
+    AppEnv, SigningKeyRepository, SpAlgorithm, SpJwtConfig, SpJwtRustServiceProvider, StoreKind,
 };
 use uuid::Uuid;
 
@@ -85,116 +83,7 @@ async fn jwks_command_active_only_excludes_previous(app: Application) {
     assert_eq!(only["keys"][0]["kid"], "test-key");
 }
 
-// ---- sp-jwt:keys --------------------------------------------------------------------------
-
-#[laravel::test(app = app)]
-async fn keys_command_writes_pair_with_0600_perms_and_never_prints_private_pem(app: Application) {
-    let dir = tmp("gen");
-    let cmd = app
-        .command(&format!(
-            "sp-jwt:keys --algorithm=ES256 --kid=gen-1 --path={}",
-            dir.display()
-        ))
-        .await;
-    cmd.assert_successful();
-    let (private, public) = (
-        dir.join("jwt-private-gen-1.key"),
-        dir.join("jwt-public-gen-1.key"),
-    );
-    assert!(private.exists() && public.exists());
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        assert_eq!(
-            std::fs::metadata(&private).unwrap().permissions().mode() & 0o777,
-            0o600
-        );
-    }
-    let pem = std::fs::read_to_string(&private).unwrap();
-    let body: Vec<&str> = pem.lines().filter(|l| !l.starts_with("-----")).collect();
-    assert!(!body.is_empty());
-    for line in body {
-        assert!(
-            !cmd.output().contains(line.trim()),
-            "private key text printed"
-        );
-        assert!(!cmd.error_output().contains(line.trim()));
-    }
-    assert!(!cmd.output().contains("PRIVATE KEY"));
-    cmd.assert_output_contains("SP_JWT_ACTIVE_KID=gen-1");
-    cmd.assert_output_contains("SP_JWT_ALGORITHM=ES256");
-
-    // the generated pair is a working key pair for that algorithm
-    let mut cfg = test_config(SpAlgorithm::Es256);
-    let mut item = test_keys(SpAlgorithm::Es256).item("active");
-    item.private_key_path = Some(private.to_string_lossy().into_owned());
-    item.public_key_path = Some(public.to_string_lossy().into_owned());
-    cfg.keys.items.insert("test-key".into(), item);
-    let repo = Arc::new(ConfigSigningKeyRepository::new(&cfg).unwrap());
-    let codec = JwtCodec::new(repo, &cfg, Arc::new(FixedClock::new(1_800_000_000)));
-    let claims = codec
-        .claims_for(NewAccessClaims {
-            sub: "1".into(),
-            jti: Uuid::nil(),
-            sid: Uuid::nil(),
-            scopes: vec![],
-            subject: None,
-            audience: None,
-            custom: Default::default(),
-        })
-        .unwrap();
-    assert!(codec.verify(&codec.sign(&claims).unwrap().0).is_ok());
-
-    // never overwrites
-    app.command(&format!(
-        "sp-jwt:keys --algorithm=ES256 --kid=gen-1 --path={}",
-        dir.display()
-    ))
-    .await
-    .assert_failed();
-    std::fs::remove_dir_all(&dir).ok();
-}
-
-#[laravel::test(app = app)]
-async fn keys_command_rejects_bad_algorithm_and_kid(app: Application) {
-    let dir = tmp("bad");
-    for args in [
-        "--algorithm=HS256",
-        "--algorithm=none",
-        "--kid=../evil",
-        "--kid=a%20b",
-    ] {
-        app.command(&format!("sp-jwt:keys {args} --path={}", dir.display()))
-            .await
-            .assert_failed();
-    }
-    assert!(!dir.exists() || std::fs::read_dir(&dir).unwrap().next().is_none());
-    // control: the same invocation with valid arguments works, so the failures above are the
-    // argument checks and not an unknown command
-    app.command(&format!(
-        "sp-jwt:keys --algorithm=EdDSA --kid=ok-1 --path={}",
-        dir.display()
-    ))
-    .await
-    .assert_successful();
-    std::fs::remove_dir_all(&dir).ok();
-}
-
-#[laravel::test(app = app)]
-async fn keys_rotate_prints_new_active_and_demoted_previous_env_lines(app: Application) {
-    let dir = tmp("rot");
-    let cmd = app
-        .command(&format!(
-            "sp-jwt:keys --rotate --kid=next-1 --path={}",
-            dir.display()
-        ))
-        .await;
-    cmd.assert_successful();
-    cmd.assert_output_contains("SP_JWT_ACTIVE_KID=next-1");
-    cmd.assert_output_contains("SP_JWT_PREVIOUS_KIDS=test-key");
-    assert!(!cmd.output().contains("PRIVATE KEY"));
-    std::fs::remove_dir_all(&dir).ok();
-}
+// `sp-jwt:keys` is covered by `tests/console_keys.rs` (SPAPI-48).
 
 // ---- validation and boot ------------------------------------------------------------------
 
@@ -340,43 +229,4 @@ async fn provider_binds_repository_and_codec(app: Application) {
     let (jwt, kid) = codec.sign(&claims).unwrap();
     assert_eq!(kid, "test-key");
     assert_eq!(codec.verify(&jwt).unwrap().sub, "7");
-}
-
-#[cfg(unix)]
-#[laravel::test(app = app)]
-async fn public_key_write_failure_removes_the_private_file_it_created(app: Application) {
-    let dir = tmp("cleanup");
-    std::fs::create_dir_all(&dir).unwrap();
-    // a dangling symlink passes the `exists()` pre-check but O_EXCL creation fails
-    let public = dir.join("jwt-public-c-1.key");
-    std::os::unix::fs::symlink(dir.join("nowhere"), &public).unwrap();
-    app.command(&format!(
-        "sp-jwt:keys --algorithm=ES256 --kid=c-1 --path={}",
-        dir.display()
-    ))
-    .await
-    .assert_failed();
-    assert!(
-        !dir.join("jwt-private-c-1.key").exists(),
-        "private key left behind"
-    );
-    assert!(
-        public.symlink_metadata().is_ok(),
-        "pre-existing entry must be untouched"
-    );
-
-    // a pre-existing private file is never removed
-    std::fs::remove_file(&public).unwrap();
-    std::fs::write(dir.join("jwt-private-c-2.key"), "mine").unwrap();
-    app.command(&format!(
-        "sp-jwt:keys --algorithm=ES256 --kid=c-2 --path={}",
-        dir.display()
-    ))
-    .await
-    .assert_failed();
-    assert_eq!(
-        std::fs::read_to_string(dir.join("jwt-private-c-2.key")).unwrap(),
-        "mine"
-    );
-    std::fs::remove_dir_all(&dir).ok();
 }

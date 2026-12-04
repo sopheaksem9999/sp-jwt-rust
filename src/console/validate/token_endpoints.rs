@@ -31,9 +31,11 @@ pub(super) fn check(ctx: &ValidationContext, out: &mut Vec<ConfigIssue>) {
         ));
     }
     if cfg.refresh_transport != RefreshTransport::Body && !cfg.csrf.enabled {
-        out.push(ConfigIssue::warning(
-            "token_endpoints.csrf.enabled",
-            "is off while the refresh token can travel in a cookie (cross-site requests are not blocked)",
-        ));
+        let message = "is off while the refresh token can travel in a cookie (cross-site requests are not blocked)";
+        out.push(if ctx.env.allows_test_mode() {
+            ConfigIssue::warning("token_endpoints.csrf.enabled", message)
+        } else {
+            ConfigIssue::error("token_endpoints.csrf.enabled", message)
+        });
     }
 }

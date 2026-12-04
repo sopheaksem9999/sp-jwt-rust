@@ -28,6 +28,11 @@ use crate::modules::devices::{
     AttestationVerifier, ChainedSubjectResolver, DeviceRateLimit, DeviceService, DeviceStore,
     DeviceSubjectResolver, MemoryDeviceStore, SqlDeviceStore,
 };
+#[cfg(feature = "external-identities")]
+use crate::modules::external::{
+    AppKeyCipher, ExternalIdentityService, ExternalIdentityStore, MemoryExternalIdentityStore,
+    ProviderTokenCipher, SqlExternalIdentityStore,
+};
 #[cfg(feature = "first-factor-otp")]
 use crate::modules::first_factor::{
     DefaultFirstFactorUserResolver, FirstFactorOtpBroker, FirstFactorOtpRatePolicy,
@@ -107,6 +112,10 @@ pub struct SpJwtRegistry {
     email_sender: Option<Arc<dyn EmailVerificationSender>>,
     #[cfg(feature = "account")]
     reset_sender: Option<Arc<dyn PasswordResetSender>>,
+    #[cfg(feature = "external-identities")]
+    external_store: Option<Arc<dyn ExternalIdentityStore>>,
+    #[cfg(feature = "external-identities")]
+    provider_cipher: Option<Arc<dyn ProviderTokenCipher>>,
 }
 
 impl std::fmt::Debug for SpJwtRegistry {
@@ -169,6 +178,13 @@ pub struct SpJwtServices {
     /// The password-reset broker, under the same conditions as `email_verification`.
     #[cfg(feature = "account")]
     pub password_reset: Option<Arc<PasswordResetBroker>>,
+    /// The external identity service, when `external_identities.enabled`. The store is the
+    /// host's (`with_external_identity_store`), the memory store for `SP_JWT_STORE=memory` or
+    /// the SQL store; the cipher is the host's (`with_provider_token_cipher`) or one over
+    /// `APP_KEY` (absent when there is no usable key: storing encrypted tokens then fails
+    /// closed and `sp-jwt:validate` reports it).
+    #[cfg(feature = "external-identities")]
+    pub external_identities: Option<Arc<ExternalIdentityService>>,
 }
 
 impl std::fmt::Debug for SpJwtServices {
@@ -445,6 +461,23 @@ impl SpJwtRustServiceProvider {
         self
     }
 
+    /// The external identity store. Defaults to the memory store for `SP_JWT_STORE=memory` and
+    /// to the SQL store otherwise.
+    #[cfg(feature = "external-identities")]
+    #[must_use]
+    pub fn with_external_identity_store(mut self, store: Arc<dyn ExternalIdentityStore>) -> Self {
+        self.registry.external_store = Some(store);
+        self
+    }
+
+    /// The cipher for stored provider tokens. Defaults to one over the application's `APP_KEY`.
+    #[cfg(feature = "external-identities")]
+    #[must_use]
+    pub fn with_provider_token_cipher(mut self, cipher: Arc<dyn ProviderTokenCipher>) -> Self {
+        self.registry.provider_cipher = Some(cipher);
+        self
+    }
+
     /// The command line this process was started with (program name first). Defaults to
     /// `std::env::args_os()`. `sp-jwt:keys` and `sp-jwt:validate` skip the fail-closed boot
     /// check so they run on a fresh install; every other invocation still refuses to boot
@@ -600,7 +633,15 @@ impl SpJwtRustServiceProvider {
 
 /// Commands that must work before anything is configured: they create the first key pair or
 /// report what is missing, so `boot()` does not refuse to start for them.
-const BOOTSTRAP_COMMANDS: [&str; 2] = ["sp-jwt:keys", "sp-jwt:validate"];
+const BOOTSTRAP_COMMANDS: [&str; 7] = [
+    "sp-jwt:keys",
+    "sp-jwt:validate",
+    "sp-jwt:install",
+    "sp-jwt:setup",
+    "sp-jwt:mcp",
+    "sp-jwt:boost",
+    "sp-jwt:agent",
+];
 
 /// Whether `args` (program name first) invoke one of [`BOOTSTRAP_COMMANDS`]: the first
 /// argument after the program that is not an option.
@@ -652,8 +693,11 @@ impl ServiceProvider for SpJwtRustServiceProvider {
             return;
         }
         // The package's migrations, run by `migrate` with the host's.
-        app.migrations()
-            .add(laravel::db::migrations!("database/migrations"));
+        let package_migrations = laravel::db::migrations!("database/migrations");
+        app.instance(crate::console::PackageMigrations(
+            package_migrations.by_name().keys().copied().collect(),
+        ));
+        app.migrations().add(package_migrations);
 
         let config = app.config().section::<SpJwtConfig>().clone();
         let clock: Arc<dyn Clock> = self
@@ -984,6 +1028,41 @@ impl ServiceProvider for SpJwtRustServiceProvider {
                 }
                 service
             });
+        #[cfg(feature = "external-identities")]
+        let external_identities: Option<Arc<ExternalIdentityService>> = if config
+            .external_identities
+            .enabled
+        {
+            let store: Arc<dyn ExternalIdentityStore> =
+                match (&self.registry.external_store, config.store) {
+                    (Some(store), _) => {
+                        bound.insert("external_identity_store");
+                        store.clone()
+                    }
+                    (None, StoreKind::Memory) => Arc::new(MemoryExternalIdentityStore::new(10_000)),
+                    (None, StoreKind::Database) => Arc::new(SqlExternalIdentityStore::new(None)),
+                };
+            let cipher: Option<Arc<dyn ProviderTokenCipher>> =
+                self.registry.provider_cipher.clone().or_else(|| {
+                    AppKeyCipher::from_config(app.config())
+                        .ok()
+                        .map(|c| Arc::new(c) as Arc<dyn ProviderTokenCipher>)
+                });
+            if cipher.is_some() {
+                bound.insert("provider_token_cipher");
+            }
+            let service = Arc::new(ExternalIdentityService::new(
+                &config.external_identities,
+                store,
+                cipher,
+                events.clone(),
+                clock.clone(),
+            ));
+            app.instance_as(service.clone());
+            Some(service)
+        } else {
+            None
+        };
         let authenticator: Option<Arc<dyn AccessTokenAuthenticator>> =
             self.registry.authenticator.clone().or_else(|| {
                 token_service
@@ -1048,6 +1127,8 @@ impl ServiceProvider for SpJwtRustServiceProvider {
             email_verification,
             #[cfg(feature = "account")]
             password_reset,
+            #[cfg(feature = "external-identities")]
+            external_identities,
         });
 
         #[cfg(feature = "first-factor-otp")]
@@ -1100,6 +1181,12 @@ impl ServiceProvider for SpJwtRustServiceProvider {
             });
         }
         app.instance_as(services.clone());
+        app.instance(crate::console::ProjectRoot(
+            app.config()
+                .section::<laravel::config::app::App>()
+                .base_path
+                .clone(),
+        ));
         app.instance(env);
         app.instance(bound);
         let guard = JwtGuard::new(services);
