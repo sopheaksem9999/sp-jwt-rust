@@ -18,6 +18,8 @@ mod account;
 #[cfg(feature = "api-keys")]
 mod api_keys;
 mod core;
+#[cfg(feature = "devices")]
+mod devices;
 #[cfg(feature = "first-factor-otp")]
 mod first_factor;
 mod hash_keys;
@@ -98,6 +100,8 @@ pub fn validation_report(ctx: &ValidationContext) -> ValidationReport {
     account::check(ctx, &mut issues);
     #[cfg(feature = "api-keys")]
     api_keys::check(ctx, &mut issues);
+    #[cfg(feature = "devices")]
+    devices::check(ctx, &mut issues);
     // One aggregation line per feature module is added here by the plan that owns it.
     let mut report = ValidationReport::default();
     for issue in issues {

@@ -2,6 +2,7 @@
 
 mod attestation;
 mod memory;
+mod middleware;
 mod proof;
 mod rate_limit;
 mod record;
@@ -14,6 +15,7 @@ pub use attestation::{
     ATTESTATION_TIMEOUT, AttestationSubject, AttestationVerifier, NullAttestationVerifier,
 };
 pub use memory::MemoryDeviceStore;
+pub use middleware::{AuthenticateDevice, AuthenticateUserOrDevice, DevicePrincipal};
 pub use proof::DeviceProof;
 pub use rate_limit::DeviceRateLimit;
 pub use record::DeviceRecord;

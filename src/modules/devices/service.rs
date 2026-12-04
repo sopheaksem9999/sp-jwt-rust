@@ -372,6 +372,28 @@ impl DeviceService {
         self.tokens.issue_token_pair(&subject, ctx).await
     }
 
+    /// The live device row behind a device principal: subject type `device`, the row exists and
+    /// is not revoked. The token itself was validated by the authenticator; this is the
+    /// belt-and-braces row check a request-time middleware needs.
+    pub async fn device_for_principal(
+        &self,
+        principal: &JwtPrincipal,
+    ) -> SpJwtResult<DeviceRecord> {
+        if principal.subject_type != DEVICE_SUBJECT_TYPE {
+            return Err(SpJwtError::Unauthenticated);
+        }
+        self.live_device(&principal.subject_id).await
+    }
+
+    /// Records `last_seen_at` at most once per `interval_minutes`. A failing write never fails
+    /// the request.
+    pub async fn note_seen(&self, device: &DeviceRecord, interval_minutes: i64) {
+        let now = self.clock.now_unix();
+        if crate::token::LastUsedThrottle::due(device.last_seen_at, interval_minutes, now) {
+            let _ = self.store.touch(&device.id, now, None).await;
+        }
+    }
+
     /// A proof from a live device access token: the subject type must be `device`, the token
     /// row must still be live and the device row must exist and not be revoked.
     pub async fn proof_from_principal(&self, principal: &JwtPrincipal) -> SpJwtResult<DeviceProof> {

@@ -270,3 +270,11 @@ required-features = ["devices"]
 [[test]]
 name = "device_http"
 required-features = ["devices"]
+
+[[test]]
+name = "device_middleware"
+required-features = ["devices"]
+
+[[test]]
+name = "device_validate"
+required-features = ["devices"]

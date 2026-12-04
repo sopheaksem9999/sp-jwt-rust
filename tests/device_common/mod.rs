@@ -79,6 +79,14 @@ pub struct CountingDevices {
 }
 
 impl CountingDevices {
+    pub fn new() -> Self {
+        Self {
+            inner: MemoryDeviceStore::default(),
+            calls: Mutex::new(HashMap::new()),
+            fail_touch: AtomicBool::new(false),
+            fail_link: AtomicBool::new(false),
+        }
+    }
     pub fn count(&self, name: &str) -> usize {
         self.calls.lock().unwrap().get(name).copied().unwrap_or(0)
     }
@@ -257,12 +265,7 @@ where
     tweak(&mut cfg);
     let clock = Arc::new(FixedClock::new(NOW));
     let events = Arc::new(RecordingEventSink::new());
-    let devices = Arc::new(CountingDevices {
-        inner: MemoryDeviceStore::default(),
-        calls: Mutex::new(HashMap::new()),
-        fail_touch: AtomicBool::new(false),
-        fail_link: AtomicBool::new(false),
-    });
+    let devices = Arc::new(CountingDevices::new());
     let users = Arc::new(StaticSubjectResolver::new());
     for id in ["1", "2", "3"] {
         users.add(TestSubject::new(id));

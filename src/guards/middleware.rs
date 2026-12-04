@@ -42,7 +42,7 @@ pub(super) async fn services_of(request: &mut Request) -> Result<Arc<SpJwtServic
     }
 }
 
-fn plain(status: u16, message: &str) -> Response {
+pub(crate) fn plain(status: u16, message: &str) -> Response {
     Json(failure_body(
         &crate::config::ResponseEnvelopeMode::Raw,
         status,
@@ -52,7 +52,7 @@ fn plain(status: u16, message: &str) -> Response {
     .with_status(status)
 }
 
-pub(super) fn failure(services: &SpJwtServices, status: u16, message: &str) -> Response {
+pub(crate) fn failure(services: &SpJwtServices, status: u16, message: &str) -> Response {
     let body: Value = failure_body(
         &services.config.token_endpoints.response_envelope,
         status,
@@ -68,6 +68,10 @@ async fn principal(
     services: &SpJwtServices,
 ) -> SpJwtResult<Option<JwtPrincipal>> {
     if let Some(principal) = request.extension::<JwtPrincipal>() {
+        // an earlier middleware's principal is held to the same reject filter
+        if super::request_guard::rejected_subject(services, principal) {
+            return Ok(None);
+        }
         return Ok(Some(principal.clone()));
     }
     match jwt_request_guard(request.headers(), services).await {
