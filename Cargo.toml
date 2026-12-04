@@ -299,3 +299,7 @@ required-features = ["oauth-server"]
 [[test]]
 name = "oauth_clients"
 required-features = ["oauth-server"]
+
+[[test]]
+name = "oauth_tokens"
+required-features = ["oauth-server"]

@@ -36,9 +36,12 @@ impl OAuthError {
         }
     }
 
+    /// `401` for `invalid_client`, `500` for `server_error` (a store failure is not the
+    /// client's fault, so it must not read as a client error), `400` otherwise.
     pub fn status(&self) -> u16 {
         match self {
             Self::InvalidClient => 401,
+            Self::ServerError => 500,
             _ => 400,
         }
     }

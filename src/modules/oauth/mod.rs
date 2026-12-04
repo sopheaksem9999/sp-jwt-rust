@@ -1,15 +1,20 @@
 //! The optional OAuth 2.0 authorization server (`oauth-server`): typed RFC 6749 errors, request
 //! parsing, client authentication, storage traits, opaque tokens and the grant handlers.
 
+#![allow(dead_code)] // TEMPORARY: the grants (Tasks 5, 7, 8) consume the minting helpers
+
 mod client_auth;
 mod clients;
 mod consents;
 mod error;
 mod http_parse;
 mod legacy;
+mod principal;
 mod records;
 mod scopes;
+mod service;
 mod store;
+mod tokens;
 mod util;
 
 pub use client_auth::{ClientCredentials, MAX_CLIENT_ID_BYTES, client_credentials};
@@ -22,11 +27,13 @@ pub use consents::OAuthConsentRepository;
 pub use error::OAuthError;
 pub use http_parse::{MAX_BODY_BYTES, OAuthRequest};
 pub use legacy::{error_response, token_response_headers};
+pub use principal::{OAuthIntrospection, OAuthPrincipal, OAuthTokenResponse};
 pub use records::{
     OAuthAccessRecord, OAuthClientRecord, OAuthCodeRecord, OAuthConsentRecord, OAuthRefreshRecord,
     PruneCounts,
 };
 pub use scopes::{MAX_SCOPE_BYTES, MAX_SCOPES, OAuthScopeRepository};
+pub use service::OAuthServerService;
 pub use store::{
     MemoryOAuthStore, OAuthClientStore, OAuthGrantStore, OAuthSql, OAuthTokenStore, SqlOAuthStore,
 };
