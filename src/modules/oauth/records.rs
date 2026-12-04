@@ -144,3 +144,75 @@ pub struct PruneCounts {
     pub codes: u64,
     pub device_codes: u64,
 }
+
+/// State of a device authorization (RFC 8628).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeviceStatus {
+    Pending,
+    Approved,
+    Denied,
+}
+
+impl DeviceStatus {
+    /// The `status` column text (PHP: `pending`, `approved`, `denied`).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Approved => "approved",
+            Self::Denied => "denied",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "pending" => Some(Self::Pending),
+            "approved" => Some(Self::Approved),
+            "denied" => Some(Self::Denied),
+            _ => None,
+        }
+    }
+}
+
+/// A device code row. Only HMACs of the device secret and of the user code are stored.
+#[derive(Clone, PartialEq)]
+pub struct OAuthDeviceCodeRecord {
+    pub id: Uuid,
+    pub client_id: Uuid,
+    pub device_public_id: String,
+    pub device_secret_hash: String,
+    pub user_code_hash: String,
+    pub hash_key_id: Option<String>,
+    pub scopes: Vec<String>,
+    pub status: DeviceStatus,
+    pub user_type: Option<String>,
+    pub user_id: Option<String>,
+    pub interval_seconds: u32,
+    pub last_polled_at: Option<i64>,
+    pub consumed_at: Option<i64>,
+    pub expires_at: i64,
+    pub created_at: i64,
+}
+
+impl fmt::Debug for OAuthDeviceCodeRecord {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OAuthDeviceCodeRecord")
+            .field("id", &self.id)
+            .field("client_id", &self.client_id)
+            .field("status", &self.status)
+            .field("consumed_at", &self.consumed_at)
+            .field("expires_at", &self.expires_at)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The fields a compare-and-set changes (`None` leaves a field alone).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DeviceCodePatch {
+    pub status: Option<DeviceStatus>,
+    /// `(user_type, user_id)` of the approver.
+    pub user: Option<(String, String)>,
+    pub scopes: Option<Vec<String>>,
+    pub interval_seconds: Option<u32>,
+    pub last_polled_at: Option<i64>,
+    pub consumed_at: Option<i64>,
+}

@@ -189,6 +189,11 @@ impl OAuthTokenStore for SpyTokens {
 }
 
 impl Rig {
+    pub fn clock_now(&self) -> i64 {
+        use sp_jwt_rust::Clock;
+        self.clock.now_unix()
+    }
+
     pub fn service(&self) -> OAuthServerService {
         self.service_with(self.store.clone())
     }

@@ -12,6 +12,7 @@ use uuid::Uuid;
 
 mod authorization_code;
 mod client_credentials;
+mod device;
 mod refresh;
 
 use super::client_auth::ClientCredentials;
@@ -40,7 +41,6 @@ pub struct OAuthServerService {
     pub(crate) token_store: Arc<dyn OAuthTokenStore>,
     pub(crate) grant_store: Arc<dyn OAuthGrantStore>,
     pub(crate) hasher: Arc<SecretHasher>,
-    #[allow(dead_code)] // consumed by the device grant (SPAPI-47b)
     pub(crate) rate_limits: Arc<dyn RateLimitStore>,
     pub(crate) clock: Arc<dyn Clock>,
     pub(crate) events: Arc<dyn EventSink>,
@@ -105,8 +105,20 @@ fn refresh_token_grant<'a>(
     Box::pin(s.issue_refresh_token_grant(r, c))
 }
 
+fn device_code_grant<'a>(
+    s: &'a OAuthServerService,
+    r: &'a OAuthRequest,
+    c: &'a ClientCredentials,
+) -> BoxFuture<'a, Result<OAuthTokenResponse, OAuthError>> {
+    Box::pin(s.issue_device_code_token(r, c))
+}
+
 /// The grants this server speaks, keyed by `grant_type`; later grants add a line each.
 const GRANTS: &[(&str, GrantHandler)] = &[
+    (
+        "urn:ietf:params:oauth:grant-type:device_code",
+        device_code_grant,
+    ),
     ("authorization_code", authorization_code_grant),
     ("client_credentials", client_credentials_grant),
     ("refresh_token", refresh_token_grant),
@@ -543,6 +555,8 @@ impl OAuthServerService {
         Ok(())
     }
 }
+
+pub use device::{OAuthDeviceAuthorization, OAuthDeviceCodeRequest};
 
 pub use authorization_code::{
     AuthorizeError, AuthorizeParams, OAuthAuthorizationCode, OAuthAuthorizationRequest,

@@ -1,5 +1,5 @@
 //! The OAuth routes: `POST /{prefix}/token`, `/revoke` and `/introspect` (and
-//! `/device_authorization` with SPAPI-47b). Thin wrappers over [`OAuthServerService`].
+//! `/device_authorization`). Thin wrappers over [`OAuthServerService`].
 //!
 //! Bodies are bounded (`413` over 16 KiB) before they are read; the query string is never a
 //! parameter source. Every response that carries or follows a credential is `no-store`.
@@ -102,6 +102,25 @@ impl Handlers {
         }
     }
 
+    /// RFC 8628 3.1. Public clients send only `client_id`; the answer is never cached.
+    async fn device_authorization(&self, request: Request) -> Response {
+        let (req, creds) = match self.input(&request) {
+            Ok(pair) => pair,
+            Err(response) => return response,
+        };
+        match self.oauth.request_device_authorization(&req, &creds).await {
+            Ok(auth) => self.ok(&json!({
+                "device_code": auth.device_code.expose(),
+                "user_code": auth.user_code,
+                "verification_uri": auth.verification_uri,
+                "verification_uri_complete": auth.verification_uri_complete,
+                "expires_in": auth.expires_in,
+                "interval": auth.interval,
+            })),
+            Err(error) => self.fail(error),
+        }
+    }
+
     async fn revoke(&self, request: Request) -> Response {
         let (req, creds) = match self.input(&request) {
             Ok(pair) => pair,
@@ -175,6 +194,7 @@ pub fn register_oauth_routes(
         }};
     }
     mount!("/token", token);
+    mount!("/device_authorization", device_authorization);
     mount!("/revoke", revoke);
     mount!("/introspect", introspect);
 }

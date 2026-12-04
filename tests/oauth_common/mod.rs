@@ -6,7 +6,8 @@ pub mod contract;
 
 use serde_json::{Map, Value};
 use sp_jwt_rust::modules::oauth::{
-    OAuthAccessRecord, OAuthClientRecord, OAuthCodeRecord, OAuthConsentRecord, OAuthRefreshRecord,
+    DeviceStatus, OAuthAccessRecord, OAuthClientRecord, OAuthCodeRecord, OAuthConsentRecord,
+    OAuthDeviceCodeRecord, OAuthRefreshRecord,
 };
 use uuid::Uuid;
 
@@ -117,6 +118,31 @@ pub fn consent_row(n: u128, client: u128, user: &str) -> OAuthConsentRecord {
         user_id: user.into(),
         scopes: vec!["orders:read".into()],
         revoked_at: None,
+    }
+}
+
+pub fn device_row(
+    n: u128,
+    client: u128,
+    public: &str,
+    user_code_hash: &str,
+) -> OAuthDeviceCodeRecord {
+    OAuthDeviceCodeRecord {
+        id: id(n),
+        client_id: id(client),
+        device_public_id: public.into(),
+        device_secret_hash: "e".repeat(64),
+        user_code_hash: user_code_hash.into(),
+        hash_key_id: Some("default".into()),
+        scopes: vec!["orders:read".into()],
+        status: DeviceStatus::Pending,
+        user_type: None,
+        user_id: None,
+        interval_seconds: 5,
+        last_polled_at: None,
+        consumed_at: None,
+        expires_at: NOW + 900,
+        created_at: NOW,
     }
 }
 

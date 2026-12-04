@@ -27,8 +27,8 @@ use uuid::Uuid;
 use super::{OAuthClientStore, OAuthGrantStore, OAuthTokenStore};
 use crate::error::{BoxFuture, SpJwtError, SpJwtResult};
 use crate::modules::oauth::records::{
-    OAuthAccessRecord, OAuthClientRecord, OAuthCodeRecord, OAuthConsentRecord, OAuthRefreshRecord,
-    PruneCounts,
+    DeviceCodePatch, DeviceStatus, OAuthAccessRecord, OAuthClientRecord, OAuthCodeRecord,
+    OAuthConsentRecord, OAuthDeviceCodeRecord, OAuthRefreshRecord, PruneCounts,
 };
 use crate::store::sql::{
     ATTEMPTS, Dialect, REVOKE_ATTEMPTS, connect, get, json_map, json_strings, opt_ts, read_ts,
@@ -40,6 +40,7 @@ const CONSENTS: &str = "sp_oauth_consents";
 const CODES: &str = "sp_oauth_auth_codes";
 const ACCESS: &str = "sp_oauth_access_tokens";
 const REFRESH: &str = "sp_oauth_refresh_tokens";
+const DEVICES: &str = "sp_oauth_device_codes";
 
 /// Rows a prune statement deletes at most per statement.
 const MAX_CHUNK: u32 = 1000;
@@ -124,6 +125,24 @@ const CONSENT_COLUMNS: [&str; 6] = [
     "revoked_at",
 ];
 
+const DEVICE_COLUMNS: [&str; 15] = [
+    "id",
+    "client_id",
+    "device_public_id",
+    "device_secret_hash",
+    "user_code_hash",
+    "hash_key_id",
+    "scopes",
+    "status",
+    "user_type",
+    "user_id",
+    "interval_seconds",
+    "last_polled_at",
+    "consumed_at",
+    "expires_at",
+    "created_at",
+];
+
 fn query_error() -> SpJwtError {
     SpJwtError::Store("oauth store query failed".into())
 }
@@ -196,6 +215,62 @@ pub struct OAuthSql {
     pub count_stale_refresh: String,
     pub count_stale_access: String,
     pub count_stale_codes: String,
+    pub insert_device: String,
+    pub select_device_by_public_id: String,
+    pub device_public_id_exists: String,
+    /// At most two rows, so an ambiguous user code can be told from a unique one.
+    pub select_pending_by_user_code_hash: String,
+    pub count_pending_devices: String,
+    pub select_stale_device_ids: String,
+    pub count_stale_devices: String,
+}
+
+const PENDING_LIVE: &str = "status = 'pending' AND consumed_at IS NULL";
+
+/// The compare-and-set of a device code: sets the patched fields, and only wins while the row
+/// still has the id, status, interval and `last_polled_at` (`known_poll` says whether it was
+/// polled before) the caller read, and is unconsumed. Placeholders are positional and the text
+/// is built from constants only.
+fn device_cas_sql(d: Dialect, patch: &DeviceCodePatch, known_poll: bool) -> String {
+    let mut n = 0;
+    let mut next = || {
+        n += 1;
+        d.ph(n)
+    };
+    let mut sets: Vec<String> = Vec::new();
+    if patch.status.is_some() {
+        sets.push(format!("status = {}", next()));
+    }
+    if patch.user.is_some() {
+        sets.push(format!("user_type = {}", next()));
+        sets.push(format!("user_id = {}", next()));
+    }
+    if patch.scopes.is_some() {
+        sets.push(format!("scopes = {}", next()));
+    }
+    if patch.interval_seconds.is_some() {
+        sets.push(format!("interval_seconds = {}", next()));
+    }
+    if patch.last_polled_at.is_some() {
+        sets.push(format!("last_polled_at = {}", next()));
+    }
+    if patch.consumed_at.is_some() {
+        sets.push(format!("consumed_at = {}", next()));
+    }
+    sets.push(format!("updated_at = {}", next()));
+    let id = next();
+    let status = next();
+    let interval = next();
+    let polled = if known_poll {
+        format!("last_polled_at = {}", next())
+    } else {
+        "last_polled_at IS NULL".to_owned()
+    };
+    format!(
+        "UPDATE {DEVICES} SET {} WHERE id = {id} AND status = {status} \
+         AND interval_seconds = {interval} AND {polled} AND consumed_at IS NULL",
+        sets.join(", ")
+    )
 }
 
 fn stale_tokens(d: Dialect) -> String {
@@ -385,6 +460,36 @@ impl OAuthSql {
                 stale_tokens(d)
             ),
             count_stale_codes: format!("SELECT COUNT(*) AS n FROM {CODES} WHERE {stale_codes}"),
+            insert_device: insert(d, DEVICES, &DEVICE_COLUMNS, &["updated_at"]),
+            select_device_by_public_id: select(
+                DEVICES,
+                &DEVICE_COLUMNS,
+                &format!("device_public_id = {}", exact(1)),
+            ),
+            device_public_id_exists: format!(
+                "SELECT id FROM {DEVICES} WHERE device_public_id = {}",
+                exact(1)
+            ),
+            select_pending_by_user_code_hash: select(
+                DEVICES,
+                &DEVICE_COLUMNS,
+                &format!(
+                    "user_code_hash = {} AND {PENDING_LIVE} AND expires_at > {} \
+                     ORDER BY id LIMIT 2",
+                    exact(1),
+                    ph(2)
+                ),
+            ),
+            count_pending_devices: format!(
+                "SELECT COUNT(*) AS n FROM {DEVICES} WHERE client_id = {} AND {PENDING_LIVE} \
+                 AND expires_at > {}",
+                ph(1),
+                ph(2)
+            ),
+            select_stale_device_ids: format!(
+                "SELECT id FROM {DEVICES} WHERE {stale_codes} ORDER BY id LIMIT {MAX_CHUNK}"
+            ),
+            count_stale_devices: format!("SELECT COUNT(*) AS n FROM {DEVICES} WHERE {stale_codes}"),
         }
     }
 }
@@ -421,6 +526,15 @@ impl SqlOAuthStore {
     pub fn with_dialect_for_tests(mut self, dialect: Dialect) -> Self {
         self.dialect = Some(dialect);
         self
+    }
+
+    /// The device compare-and-set rendered for `dialect` (tests, diagnostics).
+    pub fn render_device_cas(
+        dialect: Dialect,
+        patch: &DeviceCodePatch,
+        last_polled_known: bool,
+    ) -> String {
+        device_cas_sql(dialect, patch, last_polled_known)
     }
 
     /// The statements rendered for `dialect` (tests, diagnostics).
@@ -556,6 +670,28 @@ fn consent_from(row: &AnyRow) -> SpJwtResult<OAuthConsentRecord> {
     })
 }
 
+fn device_from(row: &AnyRow) -> SpJwtResult<OAuthDeviceCodeRecord> {
+    let status: String = get(row, "status")?;
+    Ok(OAuthDeviceCodeRecord {
+        id: get(row, "id")?,
+        client_id: get(row, "client_id")?,
+        device_public_id: get(row, "device_public_id")?,
+        device_secret_hash: get(row, "device_secret_hash")?,
+        user_code_hash: get(row, "user_code_hash")?,
+        hash_key_id: get(row, "hash_key_id")?,
+        scopes: json_strings(row, "scopes")?,
+        status: DeviceStatus::parse(&status).ok_or_else(row_error)?,
+        user_type: get(row, "user_type")?,
+        user_id: get(row, "user_id")?,
+        interval_seconds: u32::try_from(get::<i64>(row, "interval_seconds")?)
+            .map_err(|_| row_error())?,
+        last_polled_at: read_ts(row, "last_polled_at")?,
+        consumed_at: read_ts(row, "consumed_at")?,
+        expires_at: expires(row)?,
+        created_at: read_ts(row, "created_at")?.unwrap_or_default(),
+    })
+}
+
 // ---- binding --------------------------------------------------------------------------
 
 fn bind_client<'q>(q: AnyQuery<'q>, r: &OAuthClientRecord) -> SpJwtResult<AnyQuery<'q>> {
@@ -644,6 +780,25 @@ fn bind_consent<'q>(q: AnyQuery<'q>, r: &OAuthConsentRecord) -> SpJwtResult<AnyQ
         .bind(r.user_id.as_str())
         .bind(Value::json(&r.scopes))
         .bind(opt_ts(r.revoked_at)?))
+}
+
+fn bind_device<'q>(q: AnyQuery<'q>, r: &OAuthDeviceCodeRecord) -> SpJwtResult<AnyQuery<'q>> {
+    Ok(q.bind(r.id)
+        .bind(r.client_id)
+        .bind(r.device_public_id.as_str())
+        .bind(r.device_secret_hash.as_str())
+        .bind(r.user_code_hash.as_str())
+        .bind(r.hash_key_id.as_deref())
+        .bind(Value::json(&r.scopes))
+        .bind(r.status.as_str())
+        .bind(r.user_type.as_deref())
+        .bind(r.user_id.as_deref())
+        .bind(i64::from(r.interval_seconds))
+        .bind(opt_ts(r.last_polled_at)?)
+        .bind(opt_ts(r.consumed_at)?)
+        .bind(ts(r.expires_at)?)
+        .bind(ts(r.created_at)?)
+        .bind(ts(r.created_at)?))
 }
 
 // ---- shared statements ----------------------------------------------------------------
@@ -1240,18 +1395,165 @@ impl OAuthGrantStore for SqlOAuthStore {
             let (conn, d) = self.conn()?;
             let text = OAuthSql::render(d);
             let expired = ts(expired_before)?;
-            let codes = if dry_run {
-                count(&conn, text.count_stale_codes, |q| q.bind(expired)).await?
+            let (codes, device_codes) = if dry_run {
+                (
+                    count(&conn, text.count_stale_codes, |q| q.bind(expired)).await?,
+                    count(&conn, text.count_stale_devices, |q| q.bind(expired)).await?,
+                )
             } else {
-                delete_stale(&conn, d, CODES, &text.select_stale_code_ids, chunk, |q| {
-                    q.bind(expired)
-                })
-                .await?
+                (
+                    delete_stale(&conn, d, CODES, &text.select_stale_code_ids, chunk, |q| {
+                        q.bind(expired)
+                    })
+                    .await?,
+                    delete_stale(
+                        &conn,
+                        d,
+                        DEVICES,
+                        &text.select_stale_device_ids,
+                        chunk,
+                        |q| q.bind(expired),
+                    )
+                    .await?,
+                )
             };
             Ok(PruneCounts {
                 codes,
+                device_codes,
                 ..PruneCounts::default()
             })
+        })
+    }
+
+    fn insert_device_code<'a>(
+        &'a self,
+        record: OAuthDeviceCodeRecord,
+    ) -> BoxFuture<'a, SpJwtResult<bool>> {
+        Box::pin(async move {
+            let (conn, d) = self.conn()?;
+            let text = OAuthSql::render(d);
+            let inserted = bind_device(conn.query(sql(text.insert_device.clone())), &record)?
+                .statement()
+                .await;
+            if inserted.is_ok() {
+                return Ok(true);
+            }
+            // A taken public id (the unique index) is `false`; anything else is a store error.
+            if exists(
+                &conn,
+                &text.device_public_id_exists,
+                &record.device_public_id,
+            )
+            .await?
+            {
+                return Ok(false);
+            }
+            Err(query_error())
+        })
+    }
+
+    fn find_device_by_public_id<'a>(
+        &'a self,
+        public_id: &'a str,
+    ) -> BoxFuture<'a, SpJwtResult<Option<OAuthDeviceCodeRecord>>> {
+        Box::pin(async move {
+            let (conn, d) = self.conn()?;
+            let row = conn
+                .query(sql(OAuthSql::render(d).select_device_by_public_id))
+                .bind(public_id)
+                .select_one()
+                .await
+                .map_err(|_| query_error())?;
+            let record = row.as_ref().map(device_from).transpose()?;
+            Ok(record.filter(|r| r.device_public_id == public_id))
+        })
+    }
+
+    fn find_pending_by_user_code_hash<'a>(
+        &'a self,
+        user_code_hash: &'a str,
+        now: i64,
+    ) -> BoxFuture<'a, SpJwtResult<Option<OAuthDeviceCodeRecord>>> {
+        Box::pin(async move {
+            let (conn, d) = self.conn()?;
+            let at = ts(now)?;
+            let rows = conn
+                .query(sql(OAuthSql::render(d).select_pending_by_user_code_hash))
+                .bind(user_code_hash)
+                .bind(at)
+                .select()
+                .await
+                .map_err(|_| query_error())?;
+            // Two live rows with one hash are ambiguous and match nothing.
+            if rows.len() != 1 {
+                return Ok(None);
+            }
+            let record = device_from(&rows[0])?;
+            Ok(Some(record).filter(|r| r.user_code_hash == user_code_hash))
+        })
+    }
+
+    fn count_pending_for_client<'a>(
+        &'a self,
+        client_id: Uuid,
+        now: i64,
+    ) -> BoxFuture<'a, SpJwtResult<u64>> {
+        Box::pin(async move {
+            let (conn, d) = self.conn()?;
+            let at = ts(now)?;
+            count(&conn, OAuthSql::render(d).count_pending_devices, |q| {
+                q.bind(client_id).bind(at)
+            })
+            .await
+        })
+    }
+
+    fn cas_device_code<'a>(
+        &'a self,
+        before: &'a OAuthDeviceCodeRecord,
+        after: DeviceCodePatch,
+    ) -> BoxFuture<'a, SpJwtResult<bool>> {
+        Box::pin(async move {
+            if before.consumed_at.is_some() {
+                return Ok(false);
+            }
+            let (conn, d) = self.conn()?;
+            let text = device_cas_sql(d, &after, before.last_polled_at.is_some());
+            let mut q = conn.query(sql(text));
+            if let Some(status) = after.status {
+                q = q.bind(status.as_str());
+            }
+            if let Some((user_type, user_id)) = &after.user {
+                q = q.bind(user_type.as_str()).bind(user_id.as_str());
+            }
+            if let Some(scopes) = &after.scopes {
+                q = q.bind(Value::json(scopes));
+            }
+            if let Some(interval) = after.interval_seconds {
+                q = q.bind(i64::from(interval));
+            }
+            if let Some(at) = after.last_polled_at {
+                q = q.bind(ts(at)?);
+            }
+            if let Some(at) = after.consumed_at {
+                q = q.bind(ts(at)?);
+            }
+            // updated_at: the newest instant the patch knows of
+            let updated = after
+                .consumed_at
+                .or(after.last_polled_at)
+                .or(before.last_polled_at)
+                .unwrap_or(before.created_at);
+            q = q
+                .bind(ts(updated)?)
+                .bind(before.id)
+                .bind(before.status.as_str())
+                .bind(i64::from(before.interval_seconds));
+            if let Some(at) = before.last_polled_at {
+                q = q.bind(ts(at)?);
+            }
+            let changed = q.update().await.map_err(|_| query_error())?;
+            Ok(changed == 1)
         })
     }
 }

@@ -39,6 +39,12 @@ contract_tests!(
     burn_code_prevents_consumption,
     consent_upsert_is_unique_per_client_user_and_revoke_reports_first_time,
     prune_deletes_refresh_before_access_in_chunks_and_dry_run_counts_only,
+    device_insert_find_public_id_unique_exact_and_debug_hides_hashes,
+    device_find_pending_by_user_code_hash_is_pending_unexpired_unconsumed_and_unambiguous,
+    device_count_pending_for_client_counts_only_live_pending_rows_of_that_client,
+    device_cas_changes_only_the_patched_fields_for_exactly_one_caller,
+    device_cas_one_winner_among_fifty_concurrent_callers,
+    device_prune_deletes_expired_codes_and_dry_run_counts_only,
 );
 
 #[tokio::test]

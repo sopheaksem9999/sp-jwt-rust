@@ -33,13 +33,13 @@ pub use middleware::{
 };
 pub use principal::{OAuthIntrospection, OAuthPrincipal, OAuthTokenResponse};
 pub use records::{
-    OAuthAccessRecord, OAuthClientRecord, OAuthCodeRecord, OAuthConsentRecord, OAuthRefreshRecord,
-    PruneCounts,
+    DeviceCodePatch, DeviceStatus, OAuthAccessRecord, OAuthClientRecord, OAuthCodeRecord,
+    OAuthConsentRecord, OAuthDeviceCodeRecord, OAuthRefreshRecord, PruneCounts,
 };
 pub use scopes::{MAX_SCOPE_BYTES, MAX_SCOPES, OAuthScopeRepository};
 pub use service::{
     AuthorizeError, AuthorizeParams, OAuthAuthorizationCode, OAuthAuthorizationRequest,
-    OAuthConsentContext, OAuthServerService,
+    OAuthConsentContext, OAuthDeviceAuthorization, OAuthDeviceCodeRequest, OAuthServerService,
 };
 pub use store::{
     MemoryOAuthStore, OAuthClientStore, OAuthGrantStore, OAuthSql, OAuthStores, OAuthTokenStore,

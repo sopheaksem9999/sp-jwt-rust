@@ -90,7 +90,7 @@ fn loopback_host(url: &Url) -> bool {
 
 /// Absolute `https` (or `http` for a loopback host), no fragment, no userinfo, at most 2048
 /// bytes, no whitespace or control character.
-fn valid_redirect_uri(uri: &str) -> bool {
+pub(crate) fn valid_redirect_uri(uri: &str) -> bool {
     if uri.is_empty()
         || uri.len() > MAX_REDIRECT_URI_BYTES
         || uri.chars().any(|c| c.is_control() || c.is_whitespace())

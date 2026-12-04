@@ -323,3 +323,7 @@ required-features = ["oauth-server"]
 [[test]]
 name = "oauth_store_sqlite"
 required-features = ["oauth-server"]
+
+[[test]]
+name = "oauth_device"
+required-features = ["oauth-server"]
