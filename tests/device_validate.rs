@@ -142,3 +142,30 @@ async fn boot_refuses_required_attestation_without_a_verifier() {
         .to_string();
     assert!(err.contains("devices.attestation.required"), "{err}");
 }
+
+#[test]
+fn production_with_the_memory_limiter_warns_and_a_bound_store_does_not() {
+    let mut c = valid_cfg();
+    c.devices.enabled = true;
+    let run = |bound_names: &[&str], production: bool| {
+        let mut bound = BoundServices::default();
+        for n in ["token_store", "subject_resolver", "session_store"]
+            .iter()
+            .chain(bound_names)
+        {
+            bound.insert(*n);
+        }
+        let r = validation_report(&ValidationContext {
+            cfg: &c,
+            env: &AppEnv::new(if production { "production" } else { "testing" }, false),
+            store_kind: c.store,
+            bound: &bound,
+        });
+        r.warnings
+            .iter()
+            .any(|w| w.key == "devices.rate_limit.per_minute")
+    };
+    assert!(run(&[], true));
+    assert!(!run(&["rate_limit_store"], true));
+    assert!(!run(&[], false));
+}

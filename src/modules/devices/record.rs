@@ -39,7 +39,7 @@ impl fmt::Debug for DeviceRecord {
             .field("client_version", &self.client_version)
             .field("secret_hash", &"[redacted]")
             .field("hash_key_id", &self.hash_key_id)
-            .field("metadata", &self.metadata)
+            .field("metadata", &"[redacted]")
             .field("attested_at", &self.attested_at)
             .field("last_seen_at", &self.last_seen_at)
             .field("revoked_at", &self.revoked_at)

@@ -30,13 +30,29 @@ const MAX_VERSION_CHARS: usize = 50;
 pub const MAX_ATTESTATION_BYTES: usize = 8 * 1024;
 
 /// What a client sends to register (PHP `DeviceRegistration`).
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct DeviceRegistration {
     pub platform: String,
     pub name: Option<String>,
     pub client_version: Option<String>,
     pub attestation: Option<Map<String, Value>>,
     pub metadata: Map<String, Value>,
+}
+
+impl std::fmt::Debug for DeviceRegistration {
+    /// The attestation data and metadata are client-supplied and never printed.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DeviceRegistration")
+            .field("platform", &self.platform)
+            .field("name", &self.name)
+            .field("client_version", &self.client_version)
+            .field(
+                "attestation",
+                &self.attestation.as_ref().map(|_| "[redacted]"),
+            )
+            .field("metadata", &"[redacted]")
+            .finish()
+    }
 }
 
 impl DeviceRegistration {
@@ -64,7 +80,6 @@ pub enum DeviceFailure {
     AttestationRequired,
     NoVerifier,
     AttestationFailed,
-    Revoked,
 }
 
 impl DeviceFailure {
@@ -74,7 +89,6 @@ impl DeviceFailure {
             Self::AttestationRequired => "Device attestation is required.",
             Self::NoVerifier => "Device attestation is required but no verifier is bound.",
             Self::AttestationFailed => "Device attestation failed.",
-            Self::Revoked => "Device is revoked.",
         }
     }
 }
@@ -196,15 +210,13 @@ impl DeviceService {
         if reg
             .name
             .as_ref()
-            .is_some_and(|n| n.chars().count() > MAX_NAME_CHARS)
+            .is_some_and(|n| n.chars().count() > MAX_NAME_CHARS || n.chars().any(char::is_control))
         {
             return Err(invalid("name"));
         }
-        if reg
-            .client_version
-            .as_ref()
-            .is_some_and(|v| v.chars().count() > MAX_VERSION_CHARS)
-        {
+        if reg.client_version.as_ref().is_some_and(|v| {
+            v.chars().count() > MAX_VERSION_CHARS || v.chars().any(char::is_control)
+        }) {
             return Err(invalid("client_version"));
         }
         if let Some(attestation) = &reg.attestation {
@@ -328,9 +340,14 @@ impl DeviceService {
             return Err(refused());
         }
         let required = self.cfg.attestation_required && self.cfg.attestation_on_authenticate;
+        // the verifier gets a view without the stored hash
+        let view = DeviceRecord {
+            secret_hash: String::new(),
+            ..device.clone()
+        };
         let attested = self
             .attest(
-                AttestationSubject::Device(&device),
+                AttestationSubject::Device(&view),
                 attestation.as_ref(),
                 required,
             )
@@ -368,8 +385,17 @@ impl DeviceService {
             None => TokenContext::new()?.with_scopes(self.cfg.default_scopes.clone()),
         }
         .with_device(&proof.public_id.to_string(), proof.name.as_deref());
+        // a proof can outlive the device: look again before and after minting
+        self.live_device(&proof.id).await?;
         let subject = DeviceSubject::new((**proof).clone(), self.cfg.default_scopes.clone());
-        self.tokens.issue_token_pair(&subject, ctx).await
+        let pair = self.tokens.issue_token_pair(&subject, ctx).await?;
+        if self.live_device(&proof.id).await.is_err() {
+            self.tokens
+                .revoke_device(&proof.public_id.to_string())
+                .await?;
+            return Err(SpJwtError::Unauthenticated);
+        }
+        Ok(pair)
     }
 
     /// The live device row behind a device principal: subject type `device`, the row exists and
@@ -425,6 +451,10 @@ impl DeviceService {
         self.live_device(&proof.id).await?;
         let user_type = user.jwt_subject_type().to_owned();
         let user_id = user.jwt_subject_id();
+        // the link columns are varchar(255) / varchar(64): refuse rather than truncate or 500
+        if user_type.len() > 255 || user_id.len() > 64 || user_id.is_empty() {
+            return Err(SpJwtError::InvalidInput { field: "user" });
+        }
         // link first: a failing link changes nothing else
         self.store
             .upsert_link(&proof.id, &user_type, &user_id, self.clock.now_unix())

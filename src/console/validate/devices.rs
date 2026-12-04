@@ -58,4 +58,10 @@ pub(super) fn check(ctx: &ValidationContext, out: &mut Vec<ConfigIssue>) {
             "is off: devices can register but cannot refresh their tokens over HTTP",
         ));
     }
+    if ctx.env.is_production() && !ctx.bound.contains("rate_limit_store") {
+        out.push(ConfigIssue::warning(
+            "devices.rate_limit.per_minute",
+            "the in-memory rate limiter is per process, loses its counters on restart and can be evicted by many source addresses: supply a shared store with with_rate_limit_store when several instances run",
+        ));
+    }
 }

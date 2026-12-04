@@ -566,3 +566,34 @@ async fn a_store_failure_after_a_good_credential_is_an_error_not_a_pass() {
         .unwrap_err();
     assert!(matches!(err, DeviceError::Error(SpJwtError::Store(_))));
 }
+
+#[tokio::test]
+async fn the_verifier_never_sees_the_stored_secret_hash_and_debug_redacts_the_blob() {
+    let verifier = Verifier::new(Verdict::Accept);
+    let rig = device_rig_with(|_| {}, Some(verifier.clone()));
+    let mut data = serde_json::Map::new();
+    data.insert("blob".into(), "SECRET-BLOB-VALUE".into());
+    let mut reg = DeviceRegistration::new("ios");
+    reg.attestation = Some(data.clone());
+    reg.metadata.insert("m".into(), "SECRET-META-VALUE".into());
+    let debug = format!("{reg:?}");
+    assert!(
+        !debug.contains("SECRET-BLOB-VALUE") && !debug.contains("SECRET-META-VALUE"),
+        "{debug}"
+    );
+    let made = rig.service.register(reg).await.unwrap();
+    rig.service
+        .authenticate(made.credential.expose(), Some(data))
+        .await
+        .unwrap();
+    let hashes = verifier.device_hashes.lock().unwrap().clone();
+    assert_eq!(hashes.len(), 1);
+    assert!(hashes[0].is_empty(), "the verifier got the stored hash");
+    for text in verifier.debug.lock().unwrap().iter() {
+        assert!(
+            !text.contains("SECRET-BLOB-VALUE") && !text.contains("SECRET-META-VALUE"),
+            "{text}"
+        );
+        assert!(!text.contains(&made.device.secret_hash), "{text}");
+    }
+}

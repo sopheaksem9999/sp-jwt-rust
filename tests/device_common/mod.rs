@@ -187,6 +187,10 @@ pub struct Verifier {
     pub verdict: Verdict,
     pub calls: Mutex<usize>,
     pub seen: Mutex<Vec<String>>,
+    /// The `secret_hash` of every `Device` subject the verifier was shown.
+    pub device_hashes: Mutex<Vec<String>>,
+    /// Debug text of every subject shown.
+    pub debug: Mutex<Vec<String>>,
 }
 
 impl Verifier {
@@ -195,6 +199,8 @@ impl Verifier {
             verdict,
             calls: Mutex::new(0),
             seen: Mutex::new(Vec::new()),
+            device_hashes: Mutex::new(Vec::new()),
+            debug: Mutex::new(Vec::new()),
         })
     }
     pub fn calls(&self) -> usize {
@@ -213,6 +219,13 @@ impl AttestationVerifier for Verifier {
             AttestationSubject::Registration(_) => "registration".into(),
             AttestationSubject::Device(_) => "device".into(),
         });
+        if let AttestationSubject::Device(d) = &subject {
+            self.device_hashes
+                .lock()
+                .unwrap()
+                .push(d.secret_hash.clone());
+        }
+        self.debug.lock().unwrap().push(format!("{subject:?}"));
         let _ = attestation;
         let verdict = self.verdict;
         Box::pin(async move {
@@ -347,4 +360,37 @@ pub async fn refresh_ok(rig: &DeviceRig, pair: &TokenPair) -> bool {
         .rotate_refresh_token(pair.refresh_token.expose(), None)
         .await
         .is_ok()
+}
+
+/// A verifier that revokes the device (through the service) while the attestation is awaited.
+pub struct RevokingVerifier {
+    pub service: std::sync::OnceLock<Arc<DeviceService>>,
+    pub public_id: Mutex<Option<Uuid>>,
+}
+
+impl RevokingVerifier {
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self {
+            service: std::sync::OnceLock::new(),
+            public_id: Mutex::new(None),
+        })
+    }
+}
+
+impl AttestationVerifier for RevokingVerifier {
+    fn verify<'a>(
+        &'a self,
+        subject: AttestationSubject<'a>,
+        _attestation: &'a serde_json::Map<String, serde_json::Value>,
+    ) -> BoxFuture<'a, SpJwtResult<bool>> {
+        Box::pin(async move {
+            if let AttestationSubject::Device(d) = subject {
+                *self.public_id.lock().unwrap() = Some(d.public_id);
+                if let Some(service) = self.service.get() {
+                    service.revoke(d.public_id).await?;
+                }
+            }
+            Ok(true)
+        })
+    }
 }

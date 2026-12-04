@@ -73,6 +73,15 @@ fn string_field(
             let t = s.trim_matches([' ', '\t', '\n', '\r']);
             if t.is_empty() {
                 None
+            } else if t.chars().any(char::is_control) {
+                errors.push((
+                    name.to_owned(),
+                    format!(
+                        "The {} field contains invalid characters.",
+                        name.replace('_', " ")
+                    ),
+                ));
+                None
             } else if t.chars().count() > max {
                 errors.push((
                     name.to_owned(),

@@ -331,6 +331,8 @@ struct Flaky {
     inner: MemoryTokenStore,
     fail_insert: AtomicBool,
     fail_revoke_device: AtomicBool,
+    /// Revokes this device row (in this store) right after the next `insert_pair` succeeds.
+    revoke_after_insert: std::sync::Mutex<Option<(Arc<CountingDevices>, String)>>,
 }
 
 impl Flaky {
@@ -339,6 +341,7 @@ impl Flaky {
             inner: MemoryTokenStore::default(),
             fail_insert: AtomicBool::new(false),
             fail_revoke_device: AtomicBool::new(false),
+            revoke_after_insert: std::sync::Mutex::new(None),
         })
     }
 }
@@ -348,7 +351,15 @@ impl TokenStore for Flaky {
         if self.fail_insert.load(Ordering::SeqCst) {
             return Box::pin(async { Err(SpJwtError::Store("insert failed".into())) });
         }
-        self.inner.insert_pair(rows)
+        let hook = self.revoke_after_insert.lock().unwrap().take();
+        let inserted = self.inner.insert_pair(rows);
+        Box::pin(async move {
+            inserted.await?;
+            if let Some((devices, id)) = hook {
+                devices.inner.revoke(&id, NOW).await?;
+            }
+            Ok(())
+        })
     }
     fn find_access<'a>(
         &'a self,
@@ -807,4 +818,190 @@ async fn device_for_principal_requires_the_device_subject_type() {
     );
     rig.devices.inner.revoke(&a.device.id, NOW).await.unwrap();
     assert!(rig.service.device_for_principal(&principal).await.is_err());
+}
+
+#[tokio::test]
+async fn a_proof_taken_before_a_revoke_cannot_mint_a_token_afterwards() {
+    let rig = device_rig();
+    let a = register(&rig, "ios").await;
+    let proof = proof_of(&rig, &a).await;
+    rig.service.revoke(a.device.public_id).await.unwrap();
+    let err = rig
+        .service
+        .issue_token_pair(&proof, None)
+        .await
+        .unwrap_err();
+    assert_eq!(err, SpJwtError::Unauthenticated);
+    // no valid token for the device exists: neither the first pair nor any newer one
+    assert!(!access_ok(&rig, &a.tokens).await);
+    let issued = rig
+        .events
+        .events()
+        .iter()
+        .filter(|e| matches!(e, SpJwtEvent::TokenIssued { subject_type, .. } if subject_type == "device"))
+        .count();
+    assert_eq!(issued, 1, "no second device pair was issued");
+}
+
+#[tokio::test]
+async fn a_revoke_that_lands_between_the_check_and_the_issue_leaves_no_valid_token() {
+    let store = Flaky::new();
+    let rig = device_rig_over(|_| {}, None, store.clone());
+    let a = register(&rig, "ios").await;
+    let proof = proof_of(&rig, &a).await;
+    *store.revoke_after_insert.lock().unwrap() = Some((rig.devices.clone(), a.device.id.clone()));
+    let err = rig
+        .service
+        .issue_token_pair(&proof, None)
+        .await
+        .unwrap_err();
+    assert_eq!(err, SpJwtError::Unauthenticated);
+    // the pair that was just written was revoked again: sweep the device and nothing is live
+    let live = rig
+        .token_store
+        .revoke_device(&a.device.public_id.to_string(), NOW)
+        .await
+        .unwrap();
+    assert!(
+        live.is_empty(),
+        "the post-issue sweep already revoked every session"
+    );
+}
+
+#[tokio::test]
+async fn a_revoke_during_the_attestation_await_cannot_yield_a_token() {
+    let verifier = RevokingVerifier::new();
+    let rig = device_rig_with(|_| {}, Some(verifier.clone()));
+    verifier.service.set(rig.service.clone()).ok();
+    let a = register(&rig, "ios").await;
+    let mut data = serde_json::Map::new();
+    data.insert("proof".into(), "x".into());
+    // authenticate runs the verifier, which revokes the device mid-flight
+    let result = rig
+        .service
+        .authenticate(a.credential.expose(), Some(data))
+        .await;
+    match result {
+        Err(_) => {}
+        Ok(proof) => {
+            assert!(rig.service.issue_token_pair(&proof, None).await.is_err());
+        }
+    }
+    assert!(!access_ok(&rig, &a.tokens).await);
+    assert!(
+        rig.service
+            .authenticate(a.credential.expose(), None)
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn proof_from_principal_needs_the_device_subject_type_even_for_a_live_user_token() {
+    let rig = device_rig();
+    let a = register(&rig, "ios").await;
+    // a real user token whose subject id equals a device row id
+    let pair = user_login(&rig, &a.device.id, None).await;
+    let principal = rig
+        .tokens
+        .authenticate(pair.access_token.expose())
+        .await
+        .unwrap();
+    assert_eq!(principal.subject_id, a.device.id);
+    assert_eq!(
+        rig.service
+            .proof_from_principal(&principal)
+            .await
+            .unwrap_err(),
+        SpJwtError::Unauthenticated
+    );
+}
+
+#[tokio::test]
+async fn upgrade_revokes_the_pair_it_just_issued_when_the_device_was_revoked_meanwhile() {
+    let store = Flaky::new();
+    let rig = device_rig_over(|_| {}, None, store.clone());
+    let a = register(&rig, "ios").await;
+    let proof = proof_of(&rig, &a).await;
+    *store.revoke_after_insert.lock().unwrap() = Some((rig.devices.clone(), a.device.id.clone()));
+    let err = rig
+        .service
+        .upgrade_to_user(&proof, &user(), None, false)
+        .await
+        .unwrap_err();
+    assert_eq!(err, SpJwtError::Unauthenticated);
+    let live = rig
+        .token_store
+        .revoke_device(&a.device.public_id.to_string(), NOW)
+        .await
+        .unwrap();
+    assert!(live.is_empty(), "the issued user pair was revoked again");
+    assert!(
+        !rig.events
+            .events()
+            .iter()
+            .any(|e| matches!(e, SpJwtEvent::DeviceUpgradedToUser { .. }))
+    );
+}
+
+#[tokio::test]
+async fn a_failed_token_issue_during_register_leaves_no_device_row() {
+    let store = Flaky::new();
+    let rig = device_rig_over(|_| {}, None, store.clone());
+    store.fail_insert.store(true, Ordering::SeqCst);
+    assert!(
+        rig.service
+            .register(DeviceRegistration::new("ios"))
+            .await
+            .is_err()
+    );
+    assert_eq!(rig.devices.count("insert"), 1);
+    assert_eq!(
+        rig.devices.count("delete"),
+        1,
+        "the credential-less row was removed"
+    );
+    assert!(
+        !rig.events
+            .events()
+            .iter()
+            .any(|e| matches!(e, SpJwtEvent::DeviceRegistered { .. }))
+    );
+}
+
+#[tokio::test]
+async fn control_characters_in_name_and_version_and_long_user_ids_are_invalid_input() {
+    let rig = device_rig();
+    for bad in ["a\u{0}b", "tab\there", "line\nbreak", "\u{7f}"] {
+        let mut reg = DeviceRegistration::new("ios");
+        reg.name = Some(bad.into());
+        assert_eq!(
+            rig.service.register(reg).await.unwrap_err(),
+            SpJwtError::InvalidInput { field: "name" }
+        );
+        let mut reg = DeviceRegistration::new("ios");
+        reg.client_version = Some(bad.into());
+        assert_eq!(
+            rig.service.register(reg).await.unwrap_err(),
+            SpJwtError::InvalidInput {
+                field: "client_version"
+            }
+        );
+    }
+    let a = register(&rig, "ios").await;
+    let proof = proof_of(&rig, &a).await;
+    let long = TestSubject::new(&"u".repeat(65));
+    assert_eq!(
+        rig.service
+            .upgrade_to_user(&proof, &long, None, true)
+            .await
+            .unwrap_err(),
+        SpJwtError::InvalidInput { field: "user" }
+    );
+    assert!(access_ok(&rig, &a.tokens).await, "nothing was touched");
+    let ok = TestSubject::new(&"u".repeat(64));
+    rig.service
+        .upgrade_to_user(&proof, &ok, None, false)
+        .await
+        .unwrap();
 }
