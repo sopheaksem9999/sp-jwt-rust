@@ -8,6 +8,7 @@ pub mod contracts;
 pub mod error;
 pub mod events;
 pub mod guards;
+pub mod hooks;
 pub mod http;
 pub mod modules;
 pub mod provider;
@@ -44,6 +45,7 @@ pub use guards::{
     AccessTokenAuthenticator, AuthenticateJwt, JwtGuard, RequireAnyJwtScope, RequireJwtScope,
     bearer_token, jwt_request_guard,
 };
+pub use hooks::HookRegistry;
 #[cfg(feature = "jwks")]
 pub use http::register_jwks_route;
 #[cfg(feature = "sessions")]

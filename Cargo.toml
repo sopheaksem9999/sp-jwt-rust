@@ -25,7 +25,8 @@ devices = ["sessions"]
 account = []
 sessions = []
 oauth-server = ["dep:url"]
-external-identities = ["dep:aes-gcm"]
+# Provider tokens use laravel-rust's own `Encrypter` (APP_KEY), no extra crate.
+external-identities = []
 # Contract/test harness (`sp_jwt_rust::testing`); enabled for the crate's own tests and
 # examples by the self dev-dependency below. Not for production builds.
 testing = ["sqlite"]
@@ -339,3 +340,16 @@ required-features = ["oauth-server"]
 [[test]]
 name = "contract_harness_oauth"
 required-features = ["testing", "oauth-server"]
+
+# SPAPI-48a (external identities, hooks, token test helper).
+[[test]]
+name = "external_identity"
+required-features = ["external-identities"]
+
+[[test]]
+name = "external_identity_sql"
+required-features = ["external-identities"]
+
+[[test]]
+name = "token_helper_modules"
+required-features = ["devices", "api-keys"]

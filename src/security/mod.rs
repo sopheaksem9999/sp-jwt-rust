@@ -1,7 +1,7 @@
 //! Refresh-token secret hashing: HMAC keys ([`HashKeyRepository`]) and the constant-time
 //! [`SecretHasher`]; plus the crate-wide rate-limit store.
 
-#[cfg(any(feature = "totp", feature = "external-identities"))]
+#[cfg(feature = "totp")]
 mod cipher;
 mod hash_key;
 mod hasher;
@@ -12,7 +12,7 @@ mod hasher;
 ))]
 mod rate_limit;
 
-#[cfg(any(feature = "totp", feature = "external-identities"))]
+#[cfg(feature = "totp")]
 pub use cipher::LaravelPayloadCipher;
 pub use hash_key::{HashKey, HashKeyRepository, HashKeyState, MIN_HASH_KEY_BYTES};
 pub use hasher::{HashedSecret, SecretHasher};

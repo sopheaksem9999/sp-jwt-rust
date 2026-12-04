@@ -14,6 +14,7 @@ use crate::contracts::{SubjectResolver, TokenContextValidator};
 use crate::error::{SpJwtError, SpJwtResult};
 use crate::events::{EventSink, LaravelEventSink};
 use crate::guards::{AccessTokenAuthenticator, JwtGuard};
+use crate::hooks::HookRegistry;
 use crate::http::{EnvelopeRegistry, NamedMiddleware, ResponseEnvelope};
 #[cfg(feature = "account")]
 use crate::modules::account::{
@@ -66,6 +67,7 @@ pub struct SpJwtRegistry {
     clock: Option<Arc<dyn Clock>>,
     authenticator: Option<Arc<dyn AccessTokenAuthenticator>>,
     event_sink: Option<Arc<dyn EventSink>>,
+    hooks: Option<Arc<HookRegistry>>,
     envelopes: EnvelopeRegistry,
     invocation: Option<Vec<OsString>>,
     named_middleware: std::collections::BTreeMap<String, Arc<dyn NamedMiddleware>>,
@@ -239,6 +241,14 @@ impl SpJwtRustServiceProvider {
     #[must_use]
     pub fn with_event_sink(mut self, sink: Arc<dyn EventSink>) -> Self {
         self.registry.event_sink = Some(sink);
+        self
+    }
+
+    /// The hook registry (validators, `before_token_issue`, `after_token_issue`) wired into the
+    /// container's `TokenService`; see [`HookRegistry`].
+    #[must_use]
+    pub fn with_hooks(mut self, hooks: HookRegistry) -> Self {
+        self.registry.hooks = Some(Arc::new(hooks));
         self
     }
 
@@ -939,6 +949,9 @@ impl ServiceProvider for SpJwtRustServiceProvider {
                 {
                     service = service
                         .with_device_history(Arc::new(StoreDeviceHistory::new(store.clone())));
+                }
+                if let Some(hooks) = &self.registry.hooks {
+                    service = service.with_hooks(hooks.clone());
                 }
                 let service = Arc::new(service);
                 app.instance_as(service.clone());

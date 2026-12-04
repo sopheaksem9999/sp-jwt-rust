@@ -9,6 +9,7 @@ mod contract_account;
 mod contract_mfa;
 #[cfg(feature = "first-factor-otp")]
 mod contract_otp;
+mod token_helper;
 #[cfg(feature = "first-factor-otp")]
 pub use contract_otp::{CONTRACT_OTP_CODE, CONTRACT_OTP_DESTINATION, NoDelivery};
 
@@ -20,6 +21,7 @@ pub use contract::{
     contract_app_mfa, contract_app_with, parse_contract_args, refuse_production,
     seed_contract_user,
 };
+pub use token_helper::{JwtTokenTestHelper, TokenOptions};
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};

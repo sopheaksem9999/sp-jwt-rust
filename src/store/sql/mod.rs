@@ -19,7 +19,8 @@ pub(crate) use self::rows::ts;
     feature = "account",
     feature = "api-keys",
     feature = "devices",
-    feature = "oauth-server"
+    feature = "oauth-server",
+    feature = "external-identities"
 ))]
 #[allow(unused_imports)]
 pub(crate) use self::rows::{get, json_map, json_strings, opt_ts, read_ts, required_ts};

@@ -6,6 +6,8 @@ pub mod account;
 pub mod api_keys;
 #[cfg(feature = "devices")]
 pub mod devices;
+#[cfg(feature = "external-identities")]
+pub mod external;
 #[cfg(feature = "first-factor-otp")]
 pub mod first_factor;
 #[cfg(feature = "mfa")]

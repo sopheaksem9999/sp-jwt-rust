@@ -252,6 +252,13 @@ pub enum SpJwtEvent {
         token_id: Uuid,
         subject_token_id: Uuid,
     },
+    /// An external identity was stored. Ids only: never the profile, the email or any token.
+    ExternalIdentityResolved {
+        provider: String,
+        provider_user_id: String,
+        record_id: Uuid,
+        linked: bool,
+    },
 }
 
 /// Where events go. Dispatch is synchronous and must not fail: a sink that cannot deliver
@@ -323,6 +330,7 @@ impl SpJwtEvent {
             Self::OAuthDeviceCodeApproved { .. } => "OAuthDeviceCodeApproved",
             Self::OAuthDeviceCodeDenied { .. } => "OAuthDeviceCodeDenied",
             Self::OAuthTokenExchanged { .. } => "OAuthTokenExchanged",
+            Self::ExternalIdentityResolved { .. } => "ExternalIdentityResolved",
         }
     }
 }
