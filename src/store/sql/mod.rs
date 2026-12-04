@@ -17,7 +17,8 @@ pub(crate) use self::rows::ts;
     feature = "mfa",
     feature = "first-factor-otp",
     feature = "account",
-    feature = "api-keys"
+    feature = "api-keys",
+    feature = "devices"
 ))]
 #[allow(unused_imports)]
 pub(crate) use self::rows::{get, json_map, json_strings, opt_ts, read_ts, required_ts};
@@ -33,7 +34,8 @@ pub use rotate::RotateSql;
     feature = "mfa",
     feature = "first-factor-otp",
     feature = "account",
-    feature = "api-keys"
+    feature = "api-keys",
+    feature = "devices"
 ))]
 pub(crate) use rotate::recover;
 #[cfg(feature = "sessions")]

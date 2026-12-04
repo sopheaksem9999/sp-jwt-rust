@@ -254,3 +254,7 @@ required-features = ["devices"]
 [[test]]
 name = "device_rate_limit"
 required-features = ["devices"]
+
+[[test]]
+name = "device_store"
+required-features = ["devices"]
