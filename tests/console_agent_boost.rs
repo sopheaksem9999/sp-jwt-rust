@@ -88,8 +88,13 @@ async fn boost_preserves_other_servers_and_unknown_keys_and_is_idempotent() {
     // second run: byte-identical
     let again = self::rig("sp-jwt:boost");
     std::fs::write(again.path(".mcp.json"), &first).unwrap();
-    again.app.command("sp-jwt:boost").await.assert_successful();
+    let second = again.app.command("sp-jwt:boost").await;
+    second.assert_successful();
     assert_eq!(again.read(".mcp.json"), first);
+    assert!(
+        all_output(&second).contains("already has"),
+        "an unchanged entry is reported, not rewritten"
+    );
     // a different principal updates only our entry
     again
         .app
