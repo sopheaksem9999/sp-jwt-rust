@@ -940,6 +940,7 @@ impl ServiceProvider for SpJwtRustServiceProvider {
             #[cfg(feature = "devices")]
             devices: devices.clone(),
             reject_subject_types: {
+                #[allow(unused_mut)]
                 let mut types: Vec<String> = Vec::new();
                 #[cfg(feature = "devices")]
                 if devices.is_some() || config_devices_enabled {
