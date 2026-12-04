@@ -84,10 +84,12 @@ pub(super) fn check(ctx: &ValidationContext, out: &mut Vec<ConfigIssue>) {
             key,
             "same_site=none requires a Secure cookie (browsers drop it otherwise)",
         ));
-    } else if !cookie.secure && ctx.env.is_production() {
-        out.push(ConfigIssue::warning(
+    } else if !cookie.secure && !ctx.env.allows_test_mode() {
+        // An allow-list: only local, testing, dev and development may send the refresh cookie
+        // over plain HTTP.
+        out.push(ConfigIssue::error(
             key,
-            "the refresh cookie is not Secure in production",
+            "the refresh cookie must be Secure outside local and test environments",
         ));
     }
 

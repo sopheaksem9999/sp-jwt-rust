@@ -74,6 +74,34 @@ impl Rig {
         }
     }
 
+    /// [`Rig::fresh`] with a static subject resolver registered, so only the settings under
+    /// test can fail validation.
+    pub fn fresh_with_resolver(command: &str, envs: &[(&str, &str)]) -> Self {
+        use laravel::foundation::Application;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().canonicalize().expect("canonical tempdir");
+        let command_arg = command.to_owned();
+        let mut builder = Application::configure()
+            .for_testing(env!("CARGO_MANIFEST_DIR"))
+            .with_providers(move |providers| {
+                providers.add(
+                    SpJwtRustServiceProvider::new()
+                        .with_subject_resolver(std::sync::Arc::new(
+                            sp_jwt_rust::testing::StaticSubjectResolver::new(),
+                        ))
+                        .with_invocation(vec!["app".into(), command_arg.clone().into()]),
+                );
+            })
+            .with_env("APP_BASE_PATH", root.to_string_lossy().into_owned());
+        for (k, v) in envs {
+            builder = builder.with_env(*k, *v);
+        }
+        Self {
+            dir,
+            app: builder.create(),
+        }
+    }
+
     pub fn root(&self) -> PathBuf {
         self.dir.path().canonicalize().expect("canonical tempdir")
     }

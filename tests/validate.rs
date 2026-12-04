@@ -197,15 +197,17 @@ async fn boot_fails_closed_naming_keys_never_values() {
 }
 
 #[test]
-fn insecure_refresh_cookie_warns_in_production_and_none_without_secure_is_an_error() {
+fn insecure_refresh_cookie_is_an_error_outside_test_environments_and_none_without_secure_always() {
     let key = "token_endpoints.refresh_cookie.secure";
     let mut c = valid_cfg();
     c.token_endpoints.refresh_cookie.secure = false;
     let prod = AppEnv::new("production", true);
     let r = report(&c, &prod);
-    assert!(r.warnings.iter().any(|w| w.key == key));
-    assert!(!error_keys(&r).contains(&key));
-    // not production: quiet
+    assert!(error_keys(&r).contains(&key));
+    // an allow-list: staging and an unknown name refuse too
+    assert!(error_keys(&report(&c, &AppEnv::new("staging", false))).contains(&key));
+    assert!(error_keys(&report(&c, &AppEnv::new("", false))).contains(&key));
+    // test environments: quiet
     assert!(
         !report(&c, &AppEnv::new("local", false))
             .warnings
@@ -218,7 +220,7 @@ fn insecure_refresh_cookie_warns_in_production_and_none_without_secure_is_an_err
     // secure cookie: nothing
     let ok = valid_cfg();
     let r = report(&ok, &prod);
-    assert!(!r.warnings.iter().any(|w| w.key == key));
+    assert!(!error_keys(&r).contains(&key));
 }
 
 #[test]
