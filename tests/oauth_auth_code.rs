@@ -14,7 +14,7 @@ use sp_jwt_rust::modules::oauth::{
     AuthorizeError, AuthorizeParams, OAuthAuthorizationRequest, OAuthClientData,
     OAuthConsentContext, OAuthServerService,
 };
-use sp_jwt_rust::modules::oauth::{OAuthError, OAuthGrantStore};
+use sp_jwt_rust::modules::oauth::{ClientCredentials, OAuthError, OAuthGrantStore, OAuthRequest};
 use uuid::Uuid;
 
 // RFC 7636 appendix B
@@ -574,6 +574,13 @@ impl OAuthGrantStore for ReplayDuringIssue {
     ) -> sp_jwt_rust::BoxFuture<'a, sp_jwt_rust::SpJwtResult<bool>> {
         self.0.taint_code(id)
     }
+    fn untaint_code<'a>(
+        &'a self,
+        id: Uuid,
+        family: Uuid,
+    ) -> sp_jwt_rust::BoxFuture<'a, sp_jwt_rust::SpJwtResult<bool>> {
+        self.0.untaint_code(id, family)
+    }
     fn upsert_consent<'a>(
         &'a self,
         r: sp_jwt_rust::modules::oauth::OAuthConsentRecord,
@@ -668,4 +675,234 @@ async fn a_replay_that_lands_while_the_winner_issues_revokes_the_winners_tokens(
         .unwrap()
         .unwrap();
     assert!(family_rows_revoked.family_id.is_none());
+}
+
+// ---- review round ----
+
+#[laravel::test(app = app)]
+async fn replay_of_a_consumed_code_that_has_since_expired_still_revokes_the_family(
+    app: Application,
+) {
+    let c = ctx(&app, false).await;
+    let code = code_for(&c, Some(CHALLENGE)).await;
+    let first = exchange(&app, &c, &code, Some(VERIFIER), CB).await;
+    let access = js(&first)["access_token"].as_str().unwrap().to_owned();
+    handles().clock.advance(601); // the code (10 min) is gone, the access token (1 h) is not
+    assert!(active(&app, &c, &access).await);
+    let replay = exchange(&app, &c, &code, Some(VERIFIER), CB).await;
+    assert_eq!(js(&replay)["error"], "invalid_grant");
+    assert!(!active(&app, &c, &access).await);
+}
+
+#[laravel::test(app = app)]
+async fn code_expiry_boundary_is_exclusive(app: Application) {
+    let c = ctx(&app, false).await;
+    let code = code_for(&c, Some(CHALLENGE)).await;
+    handles().clock.advance(599);
+    assert_eq!(
+        exchange(&app, &c, &code, Some(VERIFIER), CB)
+            .await
+            .status()
+            .as_u16(),
+        200
+    );
+    let code = code_for(&c, Some(CHALLENGE)).await;
+    handles().clock.advance(600);
+    assert_eq!(
+        js(&exchange(&app, &c, &code, Some(VERIFIER), CB).await)["error"],
+        "invalid_grant"
+    );
+}
+
+#[laravel::test(app = app)]
+async fn no_refresh_token_for_a_client_without_the_refresh_grant(app: Application) {
+    let made = make_client(&app, client_data(&["authorization_code"], &["orders:read"])).await;
+    let c = Ctx {
+        svc: service(&app).await,
+        id: made.client.id.to_string(),
+        secret: made.secret.map(|s| s.expose().to_owned()),
+    };
+    let p = AuthorizeParams {
+        scope: Some("orders:read".into()),
+        ..params(&c, Some(CHALLENGE), Some("S256"))
+    };
+    let r = c.svc.validate_authorization_request(&p).await.unwrap();
+    let code = c
+        .svc
+        .approve_authorization_request(&r, &User("42"), OAuthConsentContext::default())
+        .await
+        .unwrap();
+    let res = exchange(&app, &c, code.code.expose(), Some(VERIFIER), CB).await;
+    assert_eq!(res.status().as_u16(), 200);
+    assert!(js(&res).get("refresh_token").is_none());
+    assert_eq!(handles().store.token_counts(), (1, 0));
+}
+
+#[laravel::test(app = app)]
+async fn unknown_code_id_costs_a_dummy_hmac(app: Application) {
+    let c = ctx(&app, false).await;
+    let before = oauth_common::http_rig::hasher_counts(&app).await;
+    let unknown = format!("{}.{}", Uuid::new_v4(), "a".repeat(64));
+    let _ = exchange(&app, &c, &unknown, Some(VERIFIER), CB).await;
+    assert_eq!(
+        oauth_common::http_rig::hasher_counts(&app).await,
+        before + 2,
+        "the client secret check plus one dummy for the unknown code"
+    );
+}
+
+/// A grant store that runs a real replay of the same code right after the winner consumed it.
+struct RealReplayDuringIssue {
+    inner: Arc<sp_jwt_rust::modules::oauth::MemoryOAuthStore>,
+    service: Arc<std::sync::OnceLock<Arc<OAuthServerService>>>,
+    request: std::sync::Mutex<Option<(OAuthRequest, ClientCredentials)>>,
+}
+
+impl OAuthGrantStore for RealReplayDuringIssue {
+    fn insert_code<'a>(
+        &'a self,
+        r: sp_jwt_rust::modules::oauth::OAuthCodeRecord,
+    ) -> sp_jwt_rust::BoxFuture<'a, sp_jwt_rust::SpJwtResult<()>> {
+        self.inner.insert_code(r)
+    }
+    fn find_code<'a>(
+        &'a self,
+        id: Uuid,
+    ) -> sp_jwt_rust::BoxFuture<
+        'a,
+        sp_jwt_rust::SpJwtResult<Option<sp_jwt_rust::modules::oauth::OAuthCodeRecord>>,
+    > {
+        self.inner.find_code(id)
+    }
+    fn consume_code<'a>(
+        &'a self,
+        id: Uuid,
+        family: Uuid,
+        now: i64,
+    ) -> sp_jwt_rust::BoxFuture<'a, sp_jwt_rust::SpJwtResult<bool>> {
+        Box::pin(async move {
+            let won = self.inner.consume_code(id, family, now).await?;
+            let replay = self.request.lock().unwrap().take();
+            if let (Some((req, creds)), Some(svc)) = (replay, self.service.get()) {
+                let out = svc.issue_token(&req, &creds).await;
+                assert_eq!(out.unwrap_err(), OAuthError::InvalidGrant);
+            }
+            Ok(won)
+        })
+    }
+    fn burn_code<'a>(
+        &'a self,
+        id: Uuid,
+        now: i64,
+    ) -> sp_jwt_rust::BoxFuture<'a, sp_jwt_rust::SpJwtResult<bool>> {
+        self.inner.burn_code(id, now)
+    }
+    fn taint_code<'a>(
+        &'a self,
+        id: Uuid,
+    ) -> sp_jwt_rust::BoxFuture<'a, sp_jwt_rust::SpJwtResult<bool>> {
+        self.inner.taint_code(id)
+    }
+    fn untaint_code<'a>(
+        &'a self,
+        id: Uuid,
+        f: Uuid,
+    ) -> sp_jwt_rust::BoxFuture<'a, sp_jwt_rust::SpJwtResult<bool>> {
+        self.inner.untaint_code(id, f)
+    }
+    fn upsert_consent<'a>(
+        &'a self,
+        r: sp_jwt_rust::modules::oauth::OAuthConsentRecord,
+    ) -> sp_jwt_rust::BoxFuture<
+        'a,
+        sp_jwt_rust::SpJwtResult<sp_jwt_rust::modules::oauth::OAuthConsentRecord>,
+    > {
+        self.inner.upsert_consent(r)
+    }
+    fn find_consent<'a>(
+        &'a self,
+        c: Uuid,
+        t: &'a str,
+        u: &'a str,
+    ) -> sp_jwt_rust::BoxFuture<
+        'a,
+        sp_jwt_rust::SpJwtResult<Option<sp_jwt_rust::modules::oauth::OAuthConsentRecord>>,
+    > {
+        self.inner.find_consent(c, t, u)
+    }
+    fn revoke_consent<'a>(
+        &'a self,
+        c: Uuid,
+        t: &'a str,
+        u: &'a str,
+        now: i64,
+    ) -> sp_jwt_rust::BoxFuture<'a, sp_jwt_rust::SpJwtResult<bool>> {
+        self.inner.revoke_consent(c, t, u, now)
+    }
+    fn prune<'a>(
+        &'a self,
+        e: i64,
+        chunk: u32,
+        dry: bool,
+    ) -> sp_jwt_rust::BoxFuture<
+        'a,
+        sp_jwt_rust::SpJwtResult<sp_jwt_rust::modules::oauth::PruneCounts>,
+    > {
+        self.inner.prune(e, chunk, dry)
+    }
+}
+
+#[tokio::test]
+async fn a_real_replay_between_consume_and_issue_makes_the_winner_fail_via_the_taint_marker() {
+    let rig = oauth_common::rig::Rig::new();
+    let secret = rig.client(oauth_common::rig::data("c")).await;
+    let cell = Arc::new(std::sync::OnceLock::new());
+    let grants = Arc::new(RealReplayDuringIssue {
+        inner: rig.store.clone(),
+        service: cell.clone(),
+        request: std::sync::Mutex::new(None),
+    });
+    let mut cfg = rig.cfg.oauth_server.clone();
+    cfg.enabled = true;
+    let svc = Arc::new(OAuthServerService::new(
+        rig.store.clone(),
+        rig.store.clone(),
+        grants.clone(),
+        rig.hasher.clone(),
+        Arc::new(sp_jwt_rust::security::MemoryRateLimitStore::default()),
+        rig.clock.clone(),
+        rig.events.clone(),
+        cfg,
+        5,
+    ));
+    cell.set(svc.clone()).ok();
+    let id = secret.client.id.to_string();
+    let p = AuthorizeParams {
+        response_type: Some("code".into()),
+        client_id: Some(id.clone()),
+        redirect_uri: Some(CB.into()),
+        scope: Some("orders:read".into()),
+        ..Default::default()
+    };
+    let r = svc.validate_authorization_request(&p).await.unwrap();
+    let code = svc
+        .approve_authorization_request(&r, &User("42"), OAuthConsentContext::default())
+        .await
+        .unwrap();
+    let body = format!(
+        "grant_type=authorization_code&code={}&redirect_uri={CB}",
+        code.code.expose()
+    );
+    let req = OAuthRequest::parse(Some(FORM), body.as_bytes()).unwrap();
+    let creds = ClientCredentials {
+        client_id: id,
+        client_secret: secret.secret,
+    };
+    *grants.request.lock().unwrap() = Some((req.clone(), creds.clone()));
+    let out = svc.issue_token(&req, &creds).await;
+    assert_eq!(
+        out.unwrap_err(),
+        OAuthError::InvalidGrant,
+        "the winner must not keep tokens"
+    );
 }

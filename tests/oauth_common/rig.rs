@@ -83,6 +83,8 @@ pub struct SpyTokens {
     pub fail_find: AtomicBool,
     /// Retire the refresh row right after it was read (a concurrent winner).
     pub retire_on_find: AtomicBool,
+    /// Make `revoke_family` fail (a deadlock that outlasted its retries).
+    pub fail_revoke_family: AtomicBool,
 }
 
 impl SpyTokens {
@@ -94,6 +96,7 @@ impl SpyTokens {
             fail_touch: AtomicBool::new(false),
             fail_find: AtomicBool::new(false),
             retire_on_find: AtomicBool::new(false),
+            fail_revoke_family: AtomicBool::new(false),
         })
     }
 
@@ -166,6 +169,11 @@ impl OAuthTokenStore for SpyTokens {
         self.inner.revoke_refresh(id, now)
     }
     fn revoke_family<'a>(&'a self, family: Uuid, now: i64) -> BoxFuture<'a, SpJwtResult<u64>> {
+        if self.fail_revoke_family.load(Ordering::SeqCst) {
+            return Box::pin(async {
+                Err(SpJwtError::Store("revoke failed: secret detail".into()))
+            });
+        }
         self.inner.revoke_family(family, now)
     }
     fn prune<'a>(

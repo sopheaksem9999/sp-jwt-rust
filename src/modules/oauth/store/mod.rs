@@ -117,6 +117,11 @@ pub trait OAuthGrantStore: Send + Sync {
     /// grant that issued tokens under the family sees the family gone and revokes what it issued.
     fn taint_code<'a>(&'a self, id: Uuid) -> BoxFuture<'a, SpJwtResult<bool>>;
 
+    /// Undoes [`taint_code`](Self::taint_code) after a replay's family revoke failed: sets
+    /// `family_id` back on a consumed code whose family was cleared, so the retry that follows
+    /// the `server_error` finds the family and revokes it. `true` when a row changed.
+    fn untaint_code<'a>(&'a self, id: Uuid, family_id: Uuid) -> BoxFuture<'a, SpJwtResult<bool>>;
+
     /// One row per `(client, user_type, user_id)`; an upsert replaces the scopes and clears a
     /// revocation.
     fn upsert_consent<'a>(

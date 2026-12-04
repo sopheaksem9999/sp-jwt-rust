@@ -440,3 +440,202 @@ async fn a_refresh_that_loses_the_rotation_race_is_reuse_and_revokes_the_family(
         "the family is revoked"
     );
 }
+
+async fn failing_rig() -> (
+    oauth_common::rig::Rig,
+    Arc<oauth_common::rig::SpyTokens>,
+    Arc<OAuthServerService>,
+    ClientCredentials,
+) {
+    use oauth_common::rig::{Rig, SpyTokens, data as rig_data};
+    let rig = Rig::new();
+    let secret = rig.client(rig_data("fail")).await;
+    let spy = SpyTokens::new(rig.store.clone());
+    let svc = Arc::new(rig.service_with(spy.clone()));
+    let creds = ClientCredentials {
+        client_id: secret.client.id.to_string(),
+        client_secret: secret.secret.clone(),
+    };
+    (rig, spy, svc, creds)
+}
+
+async fn issue_pair_via_code(
+    svc: &OAuthServerService,
+    creds: &ClientCredentials,
+) -> (String, String) {
+    let p = sp_jwt_rust::modules::oauth::AuthorizeParams {
+        response_type: Some("code".into()),
+        client_id: Some(creds.client_id.clone()),
+        redirect_uri: Some(CB.into()),
+        scope: Some("orders:read".into()),
+        ..Default::default()
+    };
+    let r = svc.validate_authorization_request(&p).await.unwrap();
+    let code = svc
+        .approve_authorization_request(&r, &User, Default::default())
+        .await
+        .unwrap();
+    let body = format!(
+        "grant_type=authorization_code&code={}&redirect_uri={CB}",
+        code.code.expose()
+    );
+    let out = svc
+        .issue_token(
+            &OAuthRequest::parse(Some(FORM), body.as_bytes()).unwrap(),
+            creds,
+        )
+        .await
+        .unwrap();
+    (
+        out.access_token.expose().to_owned(),
+        out.refresh_token.as_ref().unwrap().expose().to_owned(),
+    )
+}
+
+#[tokio::test]
+async fn reuse_whose_family_revoke_fails_is_a_retryable_server_error_not_invalid_grant() {
+    let (_rig, spy, svc, creds) = failing_rig().await;
+    let (_a1, r1) = issue_pair_via_code(&svc, &creds).await;
+    let body = format!("{REFRESH}{r1}");
+    let req = OAuthRequest::parse(Some(FORM), body.as_bytes()).unwrap();
+    let r2 = svc.issue_token(&req, &creds).await.unwrap();
+    let successor = r2.access_token.expose().to_owned();
+    spy.fail_revoke_family
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    // the stolen, already rotated token is replayed while the store cannot revoke
+    let err = svc.issue_token(&req, &creds).await.unwrap_err();
+    assert_eq!(err.code(), "server_error");
+    assert_eq!(err.status(), 500);
+    assert!(!format!("{}", err.body(false)).contains("secret detail"));
+    // nothing was hidden: the successor is still live, and the client's retry detects again
+    assert!(svc.validate_resource_token(&successor).await.is_ok());
+    spy.fail_revoke_family
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(
+        svc.issue_token(&req, &creds).await.unwrap_err().code(),
+        "invalid_grant"
+    );
+    assert!(svc.validate_resource_token(&successor).await.is_err());
+}
+
+#[tokio::test]
+async fn code_replay_whose_family_revoke_fails_is_a_server_error() {
+    let (_rig, spy, svc, creds) = failing_rig().await;
+    let p = sp_jwt_rust::modules::oauth::AuthorizeParams {
+        response_type: Some("code".into()),
+        client_id: Some(creds.client_id.clone()),
+        redirect_uri: Some(CB.into()),
+        scope: Some("orders:read".into()),
+        ..Default::default()
+    };
+    let r = svc.validate_authorization_request(&p).await.unwrap();
+    let code = svc
+        .approve_authorization_request(&r, &User, Default::default())
+        .await
+        .unwrap();
+    let body = format!(
+        "grant_type=authorization_code&code={}&redirect_uri={CB}",
+        code.code.expose()
+    );
+    let req = OAuthRequest::parse(Some(FORM), body.as_bytes()).unwrap();
+    let first = svc.issue_token(&req, &creds).await.unwrap();
+    spy.fail_revoke_family
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let err = svc.issue_token(&req, &creds).await.unwrap_err();
+    assert_eq!(err.code(), "server_error");
+    assert!(
+        svc.validate_resource_token(first.access_token.expose())
+            .await
+            .is_ok()
+    );
+    spy.fail_revoke_family
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(
+        svc.issue_token(&req, &creds).await.unwrap_err().code(),
+        "invalid_grant"
+    );
+    assert!(
+        svc.validate_resource_token(first.access_token.expose())
+            .await
+            .is_err()
+    );
+}
+
+// ---- review round: reuse must revoke whatever else is wrong with the replayed token ----
+
+async fn rotated_once() -> (
+    oauth_common::rig::Rig,
+    Arc<OAuthServerService>,
+    ClientCredentials,
+    String,
+    String,
+) {
+    let (rig, _spy, svc, creds) = failing_rig().await;
+    let (_a1, r1) = issue_pair_via_code(&svc, &creds).await;
+    let req = OAuthRequest::parse(Some(FORM), format!("{REFRESH}{r1}").as_bytes()).unwrap();
+    let out = svc.issue_token(&req, &creds).await.unwrap();
+    let a2 = out.access_token.expose().to_owned();
+    let r2 = out.refresh_token.as_ref().unwrap().expose().to_owned();
+    (rig, svc, creds, r1, format!("{a2} {r2}"))
+}
+
+#[tokio::test]
+async fn reusing_a_revoked_and_expired_refresh_token_still_revokes_the_family() {
+    use sp_jwt_rust::modules::oauth::OAuthTokenStore;
+    let (rig, svc, creds, r1, pair) = rotated_once().await;
+    let r2 = pair.split_once(' ').unwrap().1;
+    rig.clock.advance(31 * 86_400);
+    let req = OAuthRequest::parse(Some(FORM), format!("{REFRESH}{r1}").as_bytes()).unwrap();
+    assert_eq!(
+        svc.issue_token(&req, &creds).await.unwrap_err().code(),
+        "invalid_grant"
+    );
+    let successor = rig
+        .store
+        .find_refresh_by_public_id(r2.split_once('.').unwrap().0)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        successor.revoked_at.is_some(),
+        "expiry did not stop the family revoke"
+    );
+}
+
+#[tokio::test]
+async fn reusing_a_revoked_refresh_token_with_an_over_wide_scope_still_revokes_the_family() {
+    let (_rig, svc, creds, r1, pair) = rotated_once().await;
+    let a2 = pair.split_once(' ').unwrap().0;
+    let req =
+        OAuthRequest::parse(Some(FORM), format!("{REFRESH}{r1}&scope=admin").as_bytes()).unwrap();
+    assert_eq!(
+        svc.issue_token(&req, &creds).await.unwrap_err().code(),
+        "invalid_grant"
+    );
+    assert!(svc.validate_resource_token(a2).await.is_err());
+}
+
+#[tokio::test]
+async fn refresh_expiry_boundary_and_unknown_public_id_costs_a_dummy_hmac() {
+    let (rig, _spy, svc, creds) = failing_rig().await;
+    let (_a, r1) = issue_pair_via_code(&svc, &creds).await;
+    let req = OAuthRequest::parse(Some(FORM), format!("{REFRESH}{r1}").as_bytes()).unwrap();
+    let ttl = 30 * 86_400;
+    // the last second it is valid, at `expires_at` it is not
+    rig.clock.advance(ttl - 1);
+    let ok = svc.issue_token(&req, &creds).await;
+    assert!(ok.is_ok());
+    let (_a, r1b) = issue_pair_via_code(&svc, &creds).await;
+    let req = OAuthRequest::parse(Some(FORM), format!("{REFRESH}{r1b}").as_bytes()).unwrap();
+    rig.clock.advance(ttl);
+    assert_eq!(
+        svc.issue_token(&req, &creds).await.unwrap_err().code(),
+        "invalid_grant"
+    );
+    // an unknown public id burns one dummy HMAC
+    let before = rig.hasher.dummy_verify_count();
+    let unknown = format!("sport_{}.{}", "z".repeat(24), "0".repeat(64));
+    let req = OAuthRequest::parse(Some(FORM), format!("{REFRESH}{unknown}").as_bytes()).unwrap();
+    assert!(svc.issue_token(&req, &creds).await.is_err());
+    assert_eq!(rig.hasher.dummy_verify_count(), before + 1);
+}

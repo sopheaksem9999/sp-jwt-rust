@@ -156,7 +156,12 @@ pub(crate) fn pkce_matches(challenge: &str, method: &str, verifier: &str, strict
     if verifier.is_empty() || verifier.len() > MAX_VERIFIER_BYTES {
         return false;
     }
-    if strict && (method != "S256" || verifier.len() < 43 || !verifier.bytes().all(is_unreserved)) {
+    // RFC 7636 4.1: a verifier is 43-128 characters. S256 always holds to it; `plain` keeps the
+    // lenient length outside strict mode (legacy clients).
+    if method == "S256" && verifier.len() < 43 {
+        return false;
+    }
+    if strict && (method != "S256" || !verifier.bytes().all(is_unreserved)) {
         return false;
     }
     match method {
@@ -392,12 +397,23 @@ impl OAuthServerService {
     /// A replay: the code was already consumed, so the tokens it issued are revoked. The marker
     /// goes first so a grant still issuing under the family notices and revokes what it issued.
     async fn handle_replay(&self, code_id: Uuid, family: Uuid) -> OAuthError {
-        let _ = self.grant_store.taint_code(code_id).await;
-        let _ = self
+        // A failure of either step is a retryable `server_error`: `invalid_grant` is only
+        // answered once the family is revoked.
+        if let Err(error) = self.grant_store.taint_code(code_id).await {
+            return server_error(error);
+        }
+        match self
             .token_store
             .revoke_family(family, self.clock.now_unix())
-            .await;
-        OAuthError::InvalidGrant
+            .await
+        {
+            Ok(_) => OAuthError::InvalidGrant,
+            Err(error) => {
+                // Put the family back (best effort) so the retry finds it and revokes.
+                let _ = self.grant_store.untaint_code(code_id, family).await;
+                server_error(error)
+            }
+        }
     }
 
     /// Burns the code (best effort: whatever the outcome the answer is the caller's `error`).
@@ -579,12 +595,15 @@ mod tests {
             &short,
             true
         ));
-        assert!(pkce_matches(
-            &base64url(&Sha256::digest(short.as_bytes())),
-            "S256",
-            &short,
-            false
-        ));
+        assert!(
+            !pkce_matches(
+                &base64url(&Sha256::digest(short.as_bytes())),
+                "S256",
+                &short,
+                false
+            ),
+            "RFC 7636: S256 verifiers are 43+ bytes in every mode"
+        );
         let bad = format!("{}!", "a".repeat(43));
         assert!(!pkce_matches(
             &base64url(&Sha256::digest(bad.as_bytes())),

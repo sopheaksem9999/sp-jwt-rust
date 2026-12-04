@@ -18,21 +18,27 @@ use crate::modules::oauth::scopes::OAuthScopeRepository;
 
 impl OAuthServerService {
     /// Revokes everything the reused token belongs to. A legacy row without a family can only
-    /// take its own access token with it.
+    /// take its own access token with it. `invalid_grant` only when the revoke succeeded: a
+    /// failed revoke is a retryable `server_error`, so the family is never left live behind a
+    /// reply that looks like a clean detection.
     async fn handle_refresh_reuse(&self, row: &OAuthRefreshRecord) -> OAuthError {
         let now = self.clock.now_unix();
-        match row.family_id {
-            Some(family) => {
-                let _ = self.token_store.revoke_family(family, now).await;
-            }
-            None => {
-                let _ = self
-                    .token_store
-                    .revoke_access(row.access_token_id, now)
-                    .await;
-            }
+        let revoked = match row.family_id {
+            Some(family) => self
+                .token_store
+                .revoke_family(family, now)
+                .await
+                .map(|_| ()),
+            None => self
+                .token_store
+                .revoke_access(row.access_token_id, now)
+                .await
+                .map(|_| ()),
+        };
+        match revoked {
+            Ok(()) => OAuthError::InvalidGrant,
+            Err(error) => server_error(error),
         }
-        OAuthError::InvalidGrant
     }
 
     /// `POST /token` with `grant_type=refresh_token`.

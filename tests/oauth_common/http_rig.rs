@@ -22,6 +22,13 @@ pub struct Handles {
     pub store: Arc<MemoryOAuthStore>,
 }
 
+/// Real plus dummy HMAC computations of the application's hasher so far.
+pub async fn hasher_counts(app: &Application) -> u64 {
+    let hasher: Arc<sp_jwt_rust::SecretHasher> =
+        app.resolve::<sp_jwt_rust::SecretHasher>().await.into();
+    hasher.verify_count() + hasher.dummy_verify_count()
+}
+
 thread_local! {
     static HANDLES: RefCell<Option<Handles>> = const { RefCell::new(None) };
 }

@@ -374,6 +374,14 @@ pub async fn consume_code_one_winner_among_fifty_concurrent_and_sets_family_id(s
         s.grants.find_code(id(1)).await.unwrap().unwrap().family_id,
         None
     );
+    // and the marker can be undone (once) after a failed revoke
+    assert!(s.grants.untaint_code(id(1), family).await.unwrap());
+    assert!(!s.grants.untaint_code(id(1), family).await.unwrap());
+    assert_eq!(
+        s.grants.find_code(id(1)).await.unwrap().unwrap().family_id,
+        Some(family)
+    );
+    assert!(s.grants.taint_code(id(1)).await.unwrap());
     assert!(!s.grants.consume_code(id(1), id(5), NOW + 2).await.unwrap());
     assert!(!s.grants.consume_code(id(404), id(5), NOW).await.unwrap());
 }

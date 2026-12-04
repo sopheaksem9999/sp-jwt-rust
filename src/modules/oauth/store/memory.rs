@@ -421,6 +421,19 @@ impl OAuthGrantStore for MemoryOAuthStore {
         })
     }
 
+    fn untaint_code<'a>(&'a self, id: Uuid, family_id: Uuid) -> BoxFuture<'a, SpJwtResult<bool>> {
+        Box::pin(async move {
+            let mut inner = self.lock()?;
+            match inner.codes.get_mut(&id) {
+                Some(code) if code.revoked_at.is_some() && code.family_id.is_none() => {
+                    code.family_id = Some(family_id);
+                    Ok(true)
+                }
+                _ => Ok(false),
+            }
+        })
+    }
+
     fn upsert_consent<'a>(
         &'a self,
         record: OAuthConsentRecord,

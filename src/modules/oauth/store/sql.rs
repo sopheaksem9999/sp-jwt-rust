@@ -184,6 +184,7 @@ pub struct OAuthSql {
     pub consume_code: String,
     pub burn_code: String,
     pub taint_code: String,
+    pub untaint_code: String,
     pub select_consent_id: String,
     pub insert_consent: String,
     pub update_consent: String,
@@ -322,6 +323,12 @@ impl OAuthSql {
                 "UPDATE {CODES} SET family_id = NULL \
                  WHERE id = {} AND revoked_at IS NOT NULL AND family_id IS NOT NULL",
                 ph(1)
+            ),
+            untaint_code: format!(
+                "UPDATE {CODES} SET family_id = {} \
+                 WHERE id = {} AND revoked_at IS NOT NULL AND family_id IS NULL",
+                ph(1),
+                ph(2)
             ),
             select_consent_id: format!(
                 "SELECT id FROM {CONSENTS} WHERE client_id = {} AND user_type = {} \
@@ -1117,6 +1124,16 @@ impl OAuthGrantStore for SqlOAuthStore {
         Box::pin(async move {
             let (conn, d) = self.conn()?;
             won(&conn, OAuthSql::render(d).taint_code, |q| q.bind(id)).await
+        })
+    }
+
+    fn untaint_code<'a>(&'a self, id: Uuid, family_id: Uuid) -> BoxFuture<'a, SpJwtResult<bool>> {
+        Box::pin(async move {
+            let (conn, d) = self.conn()?;
+            won(&conn, OAuthSql::render(d).untaint_code, |q| {
+                q.bind(family_id).bind(id)
+            })
+            .await
         })
     }
 
