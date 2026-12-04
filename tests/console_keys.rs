@@ -156,8 +156,20 @@ async fn keys_write_env_appends_only_missing_keys_and_never_prints_env_values() 
         "existing value overwritten"
     );
     assert!(!env.contains("SP_JWT_ACTIVE_KID=we-1"));
-    assert!(env.contains("SP_JWT_PRIVATE_KEY_PATH=storage/jwt-private-we-1.key\n"));
-    assert!(env.contains("SP_JWT_PUBLIC_KEY_PATH=storage/jwt-public-we-1.key\n"));
+    // APP_BASE_PATH is not the working directory here, so the paths written for the runtime
+    // loader (which opens them relative to the cwd) are absolute.
+    let root = rig.root();
+    assert!(env.contains(&format!(
+        "SP_JWT_PRIVATE_KEY_PATH={}/storage/jwt-private-we-1.key\n",
+        root.display()
+    )));
+    assert!(env.contains(&format!(
+        "SP_JWT_PUBLIC_KEY_PATH={}/storage/jwt-public-we-1.key\n",
+        root.display()
+    )));
+    assert!(
+        std::path::Path::new(&format!("{}/storage/jwt-private-we-1.key", root.display())).is_file()
+    );
     assert!(env.contains("APP_KEY=base64:keepme\n"));
     let out = all_output(&cmd);
     assert!(!out.contains("keepme") && !out.contains("old-kid"));

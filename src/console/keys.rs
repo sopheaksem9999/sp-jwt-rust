@@ -97,6 +97,20 @@ fn secret_error(console: &mut Console, error: FsError) {
 }
 
 /// `path` as it goes into `.env`: relative to the project root, forward slashes.
+/// A key path as written to `.env`: relative to the root when the root is the working
+/// directory, absolute otherwise.
+fn env_path_value(root: &Path, file: &Path) -> String {
+    let same_dir = match (std::env::current_dir(), root.canonicalize()) {
+        (Ok(cwd), Ok(root)) => cwd.canonicalize().is_ok_and(|cwd| cwd == root),
+        _ => false,
+    };
+    if same_dir {
+        relative(root, file)
+    } else {
+        file.to_string_lossy().into_owned()
+    }
+}
+
 fn relative(root: &Path, path: &Path) -> String {
     let base = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
     path.strip_prefix(&base)
@@ -304,7 +318,21 @@ pub(super) fn generate_keys(
     let mut env_added_keys = false;
     if options.write_env {
         let (mut added, mut kept) = (Vec::new(), Vec::new());
-        for (name, value) in &lines {
+        // The runtime opens key paths relative to the working directory, not APP_BASE_PATH:
+        // when the two differ the paths written to `.env` must be absolute.
+        let env_lines = [
+            ("SP_JWT_ACTIVE_KID", kid.clone()),
+            (
+                "SP_JWT_PRIVATE_KEY_PATH",
+                env_path_value(&root.0, &private_path),
+            ),
+            (
+                "SP_JWT_PUBLIC_KEY_PATH",
+                env_path_value(&root.0, &public_path),
+            ),
+            ("SP_JWT_ALGORITHM", algorithm.as_str().to_owned()),
+        ];
+        for (name, value) in &env_lines {
             match EnvFile::put_if_absent(&env_path, name, &Secret::new(value.clone())) {
                 Ok(true) => added.push(*name),
                 Ok(false) => kept.push(*name),
@@ -352,4 +380,26 @@ pub(super) fn generate_keys(
         algorithm,
         env_added_keys,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn env_paths_are_relative_only_when_the_root_is_the_working_directory() {
+        let cwd = std::env::current_dir().unwrap().canonicalize().unwrap();
+        let file = cwd.join("storage/jwt-private-k.key");
+        assert_eq!(env_path_value(&cwd, &file), "storage/jwt-private-k.key");
+        assert_eq!(
+            env_path_value(Path::new("."), &file),
+            "storage/jwt-private-k.key"
+        );
+        let other = tempfile::tempdir().unwrap();
+        let elsewhere = other.path().canonicalize().unwrap().join("storage/k.key");
+        assert_eq!(
+            env_path_value(other.path(), &elsewhere),
+            elsewhere.to_string_lossy()
+        );
+    }
 }
