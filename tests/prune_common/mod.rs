@@ -372,3 +372,59 @@ impl TokenStore for NoPrune {
         self.0.revoke_access(access_id, now)
     }
 }
+
+/// A store whose backlog never drains: every prune call reports a full batch.
+pub struct Endless(pub MemoryTokenStore);
+
+impl TokenStore for Endless {
+    fn insert_pair<'a>(&'a self, rows: IssuedRows) -> BoxFuture<'a, SpJwtResult<()>> {
+        self.0.insert_pair(rows)
+    }
+    fn find_access<'a>(
+        &'a self,
+        id: Uuid,
+    ) -> BoxFuture<'a, SpJwtResult<Option<AccessTokenRecord>>> {
+        self.0.find_access(id)
+    }
+    fn find_refresh<'a>(
+        &'a self,
+        id: Uuid,
+    ) -> BoxFuture<'a, SpJwtResult<Option<RefreshTokenRecord>>> {
+        self.0.find_refresh(id)
+    }
+    fn rotate<'a>(
+        &'a self,
+        old_id: Uuid,
+        now: i64,
+        next: IssuedRows,
+    ) -> BoxFuture<'a, SpJwtResult<RotateOutcome>> {
+        self.0.rotate(old_id, now, next)
+    }
+    fn touch_last_used<'a>(&'a self, access_id: Uuid, now: i64) -> BoxFuture<'a, SpJwtResult<()>> {
+        self.0.touch_last_used(access_id, now)
+    }
+    fn revoke_session<'a>(&'a self, session_id: Uuid, now: i64) -> BoxFuture<'a, SpJwtResult<u64>> {
+        self.0.revoke_session(session_id, now)
+    }
+    fn revoke_subject<'a>(
+        &'a self,
+        user_type: &'a str,
+        user_id: &'a str,
+        except_session: Option<Uuid>,
+        now: i64,
+    ) -> BoxFuture<'a, SpJwtResult<u64>> {
+        self.0
+            .revoke_subject(user_type, user_id, except_session, now)
+    }
+    fn revoke_access<'a>(&'a self, access_id: Uuid, now: i64) -> BoxFuture<'a, SpJwtResult<()>> {
+        self.0.revoke_access(access_id, now)
+    }
+    fn prune_expired<'a>(&'a self, params: PruneParams) -> BoxFuture<'a, SpJwtResult<PruneReport>> {
+        Box::pin(async move {
+            Ok(PruneReport {
+                refresh: u64::from(params.chunk),
+                access: 0,
+            })
+        })
+    }
+}

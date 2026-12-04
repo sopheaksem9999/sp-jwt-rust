@@ -327,3 +327,33 @@ async fn sqlite_command_end_to_end_with_force(app: Application) {
     assert!(!has_refresh(&store, &stale).await);
     assert!(has_refresh(&store, &live).await && has_access(&store, &live).await);
 }
+
+#[tokio::test]
+async fn backlog_of_stale_refresh_rows_with_live_access_rows_drains_fully() {
+    // 35 stale refresh rows, chunk 10: every batch reports refresh rows only; the runner must
+    // keep going until a batch is short on BOTH counts.
+    let store = MemoryTokenStore::default();
+    let t = tag();
+    for _ in 0..35 {
+        put(&store, &Pair::new(&t).refresh_revoked_days_ago(40)).await;
+    }
+    let out = prune_tokens(&store, params(30, 30, 10, false))
+        .await
+        .unwrap();
+    assert!(out.complete);
+    assert_eq!(out.report, report(35, 0));
+}
+
+#[laravel::test]
+async fn command_exits_1_and_says_so_when_the_batch_ceiling_is_hit() {
+    let rig = rig_with_store(Arc::new(Endless(MemoryTokenStore::default())));
+    let cmd = rig.app.command("sp-jwt:prune --force --chunk=10").await;
+    cmd.assert_failed();
+    assert!(
+        cmd.error_output().contains("batch ceiling"),
+        "{}",
+        cmd.error_output()
+    );
+    // counts only, and the partial work is reported
+    assert!(cmd.output().contains("Pruned "));
+}
