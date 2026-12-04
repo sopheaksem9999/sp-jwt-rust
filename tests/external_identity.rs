@@ -1024,3 +1024,89 @@ async fn from_config_without_an_app_key_is_a_config_error(app: laravel::foundati
 }
 
 const NOW: i64 = external_common::NOW;
+
+#[tokio::test(flavor = "multi_thread")]
+async fn complete_validates_the_provider_name_before_the_adapter_even_without_an_allow_list() {
+    // empty allow-list: only the name's own validation can stop these
+    let r = rig_with(&cfg(false, true), memory(), None);
+    for bad in ["../x?y", "a b", "G", "", "x/y", "a\u{0}b", &"p".repeat(81)] {
+        let untouched = Adapter::new(Ok(identity("google", "x")));
+        let err = r
+            .service
+            .complete(&untouched, bad, params(&[]), None)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            err,
+            SpJwtError::InvalidInput { field: "provider" },
+            "{bad:?}"
+        );
+        assert!(untouched.seen.lock().unwrap().is_empty(), "{bad:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_disabled_module_fails_closed_for_store_complete_and_unlink() {
+    let mut config = cfg(false, true);
+    config.enabled = false;
+    let r = rig_with(&config, memory(), None);
+    let is_disabled = |e: &SpJwtError| matches!(e, SpJwtError::Config(m) if m.contains("disabled"));
+    let err = r
+        .service
+        .store(identity("github", "gh-off"), Some(&TestSubject::new("1")))
+        .await
+        .unwrap_err();
+    assert!(is_disabled(&err), "{err:?}");
+    let adapter = Adapter::new(Ok(identity("google", "g-off")));
+    let err = r
+        .service
+        .complete(&adapter, "google", params(&[]), None)
+        .await
+        .unwrap_err();
+    assert!(is_disabled(&err), "{err:?}");
+    assert!(
+        adapter.seen.lock().unwrap().is_empty(),
+        "adapter never called"
+    );
+    let err = r.service.unlink("github", "gh-off").await.unwrap_err();
+    assert!(is_disabled(&err), "{err:?}");
+    assert!(r.events.events().is_empty());
+    assert!(r.store.find("github", "gh-off").await.unwrap().is_none());
+    // `find` stays read-only and works while disabled
+    assert!(r.service.find("github", "gh-off").await.unwrap().is_none());
+    // the same calls succeed once enabled
+    let on = rig_with(&cfg(false, true), memory(), None);
+    on.service
+        .store(identity("github", "gh-off"), None)
+        .await
+        .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn plain_tokens_with_an_enc_key_are_refused_when_encryption_is_off() {
+    let r = rig_with(&cfg(true, false), memory(), None);
+    for tokens in [json!({"enc": "x"}), json!({"enc": 5, "access_token": "a"})] {
+        let mut id = identity("github", "gh-enc");
+        id.provider_tokens = map(tokens.clone());
+        let err = r.service.store(id, None).await.unwrap_err();
+        assert_eq!(
+            err,
+            SpJwtError::InvalidInput {
+                field: "provider_tokens"
+            },
+            "{tokens}"
+        );
+    }
+    assert!(r.store.find("github", "gh-enc").await.unwrap().is_none());
+    // an ordinary plain map still round-trips
+    let rec = r
+        .service
+        .store(identity("github", "gh-enc"), None)
+        .await
+        .unwrap();
+    let cipher = aes_gcm_cipher();
+    assert_eq!(
+        rec.provider_tokens(&*cipher).unwrap().unwrap()["access_token"],
+        "provider-secret"
+    );
+}

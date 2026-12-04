@@ -147,6 +147,13 @@ impl ExternalIdentitySqlText {
 }
 
 /// External identities in `sp_jwt_external_identities`.
+///
+/// **Isolation level.** The upsert relies on READ COMMITTED (the PostgreSQL default; MariaDB and
+/// MySQL work at their default REPEATABLE READ because their `UPDATE` is a current read).
+/// PostgreSQL REPEATABLE READ and SERIALIZABLE are **not supported**: concurrent first-time
+/// stores of one identity then lose to serialization failures, exhaust the bounded retries and
+/// fail with a `Store` error (fail closed, nothing is linked wrongly, but logins can error).
+/// There is no extra retry for that case.
 #[derive(Debug, Clone)]
 pub struct SqlExternalIdentityStore {
     connection: Option<String>,

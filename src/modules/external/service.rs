@@ -29,6 +29,7 @@ pub struct ExternalIdentityService {
     cipher: Option<Arc<dyn ProviderTokenCipher>>,
     events: Arc<dyn EventSink>,
     clock: Arc<dyn Clock>,
+    enabled: bool,
     store_provider_tokens: bool,
     encrypt_provider_tokens: bool,
     providers: Vec<String>,
@@ -37,6 +38,7 @@ pub struct ExternalIdentityService {
 impl std::fmt::Debug for ExternalIdentityService {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ExternalIdentityService")
+            .field("enabled", &self.enabled)
             .field("store_provider_tokens", &self.store_provider_tokens)
             .field("encrypt_provider_tokens", &self.encrypt_provider_tokens)
             .field("cipher", &self.cipher.is_some())
@@ -58,9 +60,22 @@ impl ExternalIdentityService {
             cipher,
             events,
             clock,
+            enabled: cfg.enabled,
             store_provider_tokens: cfg.store_provider_tokens,
             encrypt_provider_tokens: cfg.encrypt_provider_tokens,
             providers: cfg.providers.clone(),
+        }
+    }
+
+    /// `store`, `complete` and `unlink` fail closed while the module is disabled (`find` is
+    /// read-only and stays available).
+    fn ensure_enabled(&self) -> SpJwtResult<()> {
+        if self.enabled {
+            Ok(())
+        } else {
+            Err(SpJwtError::Config(
+                "external identities are disabled (SP_JWT_EXTERNAL_IDENTITIES_ENABLED)".into(),
+            ))
         }
     }
 
@@ -102,6 +117,12 @@ impl ExternalIdentityService {
             return Ok(None);
         }
         let Some(cipher) = cipher else {
+            // A plain map with an `enc` key would be read back as an envelope: refuse it.
+            if identity.provider_tokens.contains_key("enc") {
+                return Err(SpJwtError::InvalidInput {
+                    field: "provider_tokens",
+                });
+            }
             return Ok(Some(Value::Object(identity.provider_tokens.clone())));
         };
         let json = serde_json::to_string(&identity.provider_tokens)
@@ -123,6 +144,7 @@ impl ExternalIdentityService {
         identity: ExternalIdentity,
         link_to: Option<&dyn JwtSubject>,
     ) -> SpJwtResult<ExternalIdentityRecord> {
+        self.ensure_enabled()?;
         identity.validate()?;
         self.check_provider(&identity.provider)?;
         let link = match link_to {
@@ -173,6 +195,7 @@ impl ExternalIdentityService {
     /// Removes the link to the subject (the identity row stays). Unknown identities are not an
     /// error (PHP).
     pub async fn unlink(&self, provider: &str, provider_user_id: &str) -> SpJwtResult<()> {
+        self.ensure_enabled()?;
         Self::check_lookup(provider, provider_user_id)?;
         self.store
             .unlink(provider, provider_user_id)
@@ -189,6 +212,7 @@ impl ExternalIdentityService {
         params: BTreeMap<String, String>,
         link_to: Option<&dyn JwtSubject>,
     ) -> SpJwtResult<ExternalIdentityRecord> {
+        self.ensure_enabled()?;
         self.check_provider(provider)?;
         let params_ok = params.len() <= MAX_CALLBACK_PARAMS
             && params.iter().all(|(k, v)| {
