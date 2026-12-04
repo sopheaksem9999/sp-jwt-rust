@@ -10,17 +10,20 @@ use std::sync::Arc;
 use serde_json::{Map, Value};
 use uuid::Uuid;
 
+mod client_credentials;
+
 use super::client_auth::ClientCredentials;
 use super::clients::{GRANT_REFRESH_TOKEN, OAuthClientRepository};
 use super::consents::OAuthConsentRepository;
 use super::error::OAuthError;
+use super::http_parse::OAuthRequest;
 use super::principal::{OAuthIntrospection, OAuthPrincipal, OAuthTokenResponse};
 use super::records::{OAuthAccessRecord, OAuthClientRecord, OAuthRefreshRecord};
 use super::store::{OAuthClientStore, OAuthGrantStore, OAuthTokenStore};
 use super::tokens::{ACCESS_PREFIX, REFRESH_PREFIX, mint_opaque, parse_token};
 use crate::clock::Clock;
 use crate::config::SpOauthServerConfig;
-use crate::error::{SpJwtError, SpJwtResult};
+use crate::error::{BoxFuture, SpJwtError, SpJwtResult};
 use crate::events::{EventSink, SpJwtEvent};
 use crate::secret::Secret;
 use crate::security::{RateLimitStore, SecretHasher};
@@ -69,6 +72,24 @@ pub(crate) struct Minted {
     pub expires_in: i64,
 }
 
+/// One grant: reads the request, authenticates the client for the grant, issues tokens.
+pub(crate) type GrantHandler = for<'a> fn(
+    &'a OAuthServerService,
+    &'a OAuthRequest,
+    &'a ClientCredentials,
+) -> BoxFuture<'a, Result<OAuthTokenResponse, OAuthError>>;
+
+fn client_credentials_grant<'a>(
+    s: &'a OAuthServerService,
+    r: &'a OAuthRequest,
+    c: &'a ClientCredentials,
+) -> BoxFuture<'a, Result<OAuthTokenResponse, OAuthError>> {
+    Box::pin(s.issue_client_credentials(r, c))
+}
+
+/// The grants this server speaks, keyed by `grant_type`; later grants add a line each.
+const GRANTS: &[(&str, GrantHandler)] = &[("client_credentials", client_credentials_grant)];
+
 pub(crate) fn server_error(_: SpJwtError) -> OAuthError {
     OAuthError::ServerError
 }
@@ -107,6 +128,22 @@ impl OAuthServerService {
             cfg,
             last_used_interval_minutes,
         }
+    }
+
+    /// `POST /token`: dispatches on `grant_type` (missing is `invalid_request`, unknown or
+    /// disabled is `unsupported_grant_type`, both before the client is looked at, as PHP does).
+    pub async fn issue_token(
+        &self,
+        req: &OAuthRequest,
+        creds: &ClientCredentials,
+    ) -> Result<OAuthTokenResponse, OAuthError> {
+        let grant = req.require("grant_type")?;
+        let handler = GRANTS
+            .iter()
+            .find(|(name, _)| *name == grant)
+            .map(|(_, handler)| *handler)
+            .ok_or(OAuthError::UnsupportedGrantType)?;
+        handler(self, req, creds).await
     }
 
     pub fn clients(&self) -> &OAuthClientRepository {

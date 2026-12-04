@@ -10,6 +10,8 @@ mod sql;
 pub use memory::MemoryOAuthStore;
 pub use sql::{OAuthSql, SqlOAuthStore};
 
+use std::sync::Arc;
+
 use uuid::Uuid;
 
 use super::records::{
@@ -145,4 +147,32 @@ pub trait OAuthGrantStore: Send + Sync {
         chunk: u32,
         dry_run: bool,
     ) -> BoxFuture<'a, SpJwtResult<PruneCounts>>;
+}
+
+/// The three stores of one backend, as the provider binds them.
+#[derive(Clone)]
+pub struct OAuthStores {
+    pub clients: Arc<dyn OAuthClientStore>,
+    pub tokens: Arc<dyn OAuthTokenStore>,
+    pub grants: Arc<dyn OAuthGrantStore>,
+}
+
+impl OAuthStores {
+    /// One object implementing all three traits (the memory and SQL stores do).
+    pub fn from_single<S>(store: Arc<S>) -> Self
+    where
+        S: OAuthClientStore + OAuthTokenStore + OAuthGrantStore + 'static,
+    {
+        Self {
+            clients: store.clone(),
+            tokens: store.clone(),
+            grants: store,
+        }
+    }
+}
+
+impl std::fmt::Debug for OAuthStores {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OAuthStores").finish_non_exhaustive()
+    }
 }

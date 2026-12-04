@@ -7,6 +7,7 @@ mod client_auth;
 mod clients;
 mod consents;
 mod error;
+mod http;
 mod http_parse;
 mod legacy;
 mod principal;
@@ -25,6 +26,7 @@ pub use clients::{
 };
 pub use consents::OAuthConsentRepository;
 pub use error::OAuthError;
+pub use http::register_oauth_routes;
 pub use http_parse::{MAX_BODY_BYTES, OAuthRequest};
 pub use legacy::{error_response, token_response_headers};
 pub use principal::{OAuthIntrospection, OAuthPrincipal, OAuthTokenResponse};
@@ -35,5 +37,6 @@ pub use records::{
 pub use scopes::{MAX_SCOPE_BYTES, MAX_SCOPES, OAuthScopeRepository};
 pub use service::OAuthServerService;
 pub use store::{
-    MemoryOAuthStore, OAuthClientStore, OAuthGrantStore, OAuthSql, OAuthTokenStore, SqlOAuthStore,
+    MemoryOAuthStore, OAuthClientStore, OAuthGrantStore, OAuthSql, OAuthStores, OAuthTokenStore,
+    SqlOAuthStore,
 };

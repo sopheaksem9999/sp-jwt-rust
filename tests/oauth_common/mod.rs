@@ -121,3 +121,5 @@ pub fn consent_row(n: u128, client: u128, user: &str) -> OAuthConsentRecord {
 }
 
 pub mod rig;
+
+pub mod http_rig;
