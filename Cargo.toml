@@ -250,3 +250,7 @@ required-features = ["account", "api-keys", "mfa", "first-factor-otp", "sessions
 [[test]]
 name = "token_store_device"
 required-features = ["devices"]
+
+[[test]]
+name = "device_rate_limit"
+required-features = ["devices"]

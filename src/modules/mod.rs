@@ -4,6 +4,8 @@
 pub mod account;
 #[cfg(feature = "api-keys")]
 pub mod api_keys;
+#[cfg(feature = "devices")]
+pub mod devices;
 #[cfg(feature = "first-factor-otp")]
 pub mod first_factor;
 #[cfg(feature = "mfa")]
