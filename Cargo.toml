@@ -291,3 +291,7 @@ required-features = ["devices"]
 [[test]]
 name = "oauth_protocol"
 required-features = ["oauth-server"]
+
+[[test]]
+name = "oauth_store_memory"
+required-features = ["oauth-server"]
