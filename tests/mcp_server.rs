@@ -361,3 +361,18 @@ async fn no_tool_mutates_state() {
     }
     assert!(before == snapshot());
 }
+
+#[tokio::test]
+async fn tools_reject_any_argument_the_schema_does_not_declare() {
+    let s = server();
+    for name in ["validate", "jwks", "config"] {
+        let r = call(
+            &s,
+            json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+                "params":{"name":name,"arguments":{"path":"/etc/passwd"}}}),
+        )
+        .await;
+        assert_eq!(r["error"]["code"], -32602, "{name}");
+        assert!(!r.to_string().contains("/etc/passwd"));
+    }
+}
