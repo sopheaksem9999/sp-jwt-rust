@@ -15,6 +15,7 @@ mod install;
 #[cfg(feature = "jwks")]
 mod jwks;
 mod keys;
+pub mod mcp;
 mod prune;
 #[cfg(feature = "devices")]
 mod prune_devices;
@@ -34,6 +35,7 @@ pub fn register_commands(commands: &mut Commands) {
     commands.add::<install::Install>();
     commands.add::<setup::Setup>();
     commands.add::<prune::Prune>();
+    commands.add::<mcp::Mcp>();
     #[cfg(feature = "devices")]
     commands.add::<prune_devices::PruneDevices>();
     #[cfg(feature = "jwks")]
