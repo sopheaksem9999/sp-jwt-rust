@@ -38,12 +38,18 @@ use crate::modules::mfa::{
     MemoryMfaStore, MemoryTotpStore, MfaChallengeBroker, MfaServices, MfaStore, OtpChallengeBroker,
     SqlMfaStore, SqlTotpStore, TotpFactorBroker, TotpStore, TotpStoreLookup,
 };
+#[cfg(feature = "oauth-server")]
+use crate::modules::oauth::{MemoryOAuthStore, OAuthServerService, OAuthStores, SqlOAuthStore};
 #[cfg(any(feature = "mfa", feature = "first-factor-otp"))]
 use crate::modules::otp::{OtpChannelSender, OtpDeliveryAwareSender, OtpSenders};
 #[cfg(feature = "sessions")]
 use crate::modules::sessions::{SessionService, StoreDeviceHistory};
 use crate::security::{HashKeyRepository, SecretHasher};
-#[cfg(any(feature = "first-factor-otp", feature = "devices"))]
+#[cfg(any(
+    feature = "first-factor-otp",
+    feature = "devices",
+    feature = "oauth-server"
+))]
 use crate::security::{MemoryRateLimitStore, RateLimitStore};
 use crate::signing::{ConfigSigningKeyRepository, SigningKey, SigningKeyRepository};
 #[cfg(feature = "sessions")]
@@ -79,7 +85,11 @@ pub struct SpJwtRegistry {
     first_factor_resolver: Option<Arc<dyn FirstFactorUserResolver>>,
     #[cfg(feature = "first-factor-otp")]
     first_factor_serializer: Option<Arc<dyn FirstFactorUserSerializer>>,
-    #[cfg(any(feature = "first-factor-otp", feature = "devices"))]
+    #[cfg(any(
+        feature = "first-factor-otp",
+        feature = "devices",
+        feature = "oauth-server"
+    ))]
     rate_limit_store: Option<Arc<dyn RateLimitStore>>,
     #[cfg(feature = "devices")]
     device_store: Option<Arc<dyn DeviceStore>>,
@@ -87,6 +97,8 @@ pub struct SpJwtRegistry {
     attestation_verifier: Option<Arc<dyn AttestationVerifier>>,
     #[cfg(feature = "api-keys")]
     api_key_store: Option<Arc<dyn ApiKeyStore>>,
+    #[cfg(feature = "oauth-server")]
+    oauth_stores: Option<OAuthStores>,
     #[cfg(feature = "account")]
     account_store: Option<Arc<dyn AccountTokenStore>>,
     #[cfg(feature = "account")]
@@ -143,6 +155,11 @@ pub struct SpJwtServices {
     /// `with_api_key_store`, or the memory store for `SP_JWT_STORE=memory`).
     #[cfg(feature = "api-keys")]
     pub api_keys: Option<Arc<ApiKeyService>>,
+    /// The OAuth server, when `oauth_server.enabled`, the hash keys are valid and a store is
+    /// available (the host's `with_oauth_store`, the memory store for `SP_JWT_STORE=memory`, or
+    /// the SQL store with `database`).
+    #[cfg(feature = "oauth-server")]
+    pub oauth: Option<Arc<OAuthServerService>>,
     /// The email-verification broker, when `email_verification.enabled`, a subject resolver is
     /// registered and the hash keys are valid.
     #[cfg(feature = "account")]
@@ -334,10 +351,30 @@ impl SpJwtRustServiceProvider {
 
     /// The crate-wide rate-limit store (default: a bounded in-memory one, which is per process:
     /// a deployment with several instances supplies a shared implementation).
-    #[cfg(any(feature = "first-factor-otp", feature = "devices"))]
+    #[cfg(any(
+        feature = "first-factor-otp",
+        feature = "devices",
+        feature = "oauth-server"
+    ))]
     #[must_use]
     pub fn with_rate_limit_store(mut self, store: Arc<dyn RateLimitStore>) -> Self {
         self.registry.rate_limit_store = Some(store);
+        self
+    }
+
+    /// Where OAuth clients, tokens and codes are stored (one object implementing the three
+    /// OAuth store traits, e.g. `MemoryOAuthStore`). Defaults to `MemoryOAuthStore` when
+    /// `SP_JWT_STORE=memory`, `SqlOAuthStore` with `database`.
+    #[cfg(feature = "oauth-server")]
+    #[must_use]
+    pub fn with_oauth_store<S>(mut self, store: Arc<S>) -> Self
+    where
+        S: crate::modules::oauth::OAuthClientStore
+            + crate::modules::oauth::OAuthTokenStore
+            + crate::modules::oauth::OAuthGrantStore
+            + 'static,
+    {
+        self.registry.oauth_stores = Some(OAuthStores::from_single(store));
         self
     }
 
@@ -715,6 +752,12 @@ impl ServiceProvider for SpJwtRustServiceProvider {
         }
         #[cfg(feature = "api-keys")]
         let mut api_keys: Option<Arc<ApiKeyService>> = None;
+        #[cfg(feature = "oauth-server")]
+        let mut oauth: Option<Arc<OAuthServerService>> = None;
+        #[cfg(feature = "oauth-server")]
+        if self.registry.oauth_stores.is_some() {
+            bound.insert("oauth_store");
+        }
         #[cfg(feature = "account")]
         let mut email_verification: Option<Arc<EmailVerificationBroker>> = None;
         #[cfg(feature = "account")]
@@ -761,6 +804,42 @@ impl ServiceProvider for SpJwtRustServiceProvider {
                         ));
                         app.instance_as(service.clone());
                         api_keys = Some(service);
+                    }
+                }
+                #[cfg(feature = "oauth-server")]
+                if config.oauth_server.enabled {
+                    let stores: Option<OAuthStores> =
+                        match (&self.registry.oauth_stores, config.store) {
+                            (Some(stores), _) => Some(stores.clone()),
+                            (None, StoreKind::Memory) => {
+                                bound.insert("oauth_store");
+                                Some(OAuthStores::from_single(Arc::new(
+                                    MemoryOAuthStore::default(),
+                                )))
+                            }
+                            (None, StoreKind::Database) => {
+                                Some(OAuthStores::from_single(Arc::new(SqlOAuthStore::new(None))))
+                            }
+                        };
+                    if let Some(stores) = stores {
+                        let limits: Arc<dyn RateLimitStore> = self
+                            .registry
+                            .rate_limit_store
+                            .clone()
+                            .unwrap_or_else(|| Arc::new(MemoryRateLimitStore::default()));
+                        let service = Arc::new(OAuthServerService::new(
+                            stores.clients,
+                            stores.tokens,
+                            stores.grants,
+                            hasher.clone(),
+                            limits,
+                            clock.clone(),
+                            events.clone(),
+                            config.oauth_server.clone(),
+                            config.last_used_interval_minutes,
+                        ));
+                        app.instance_as(service.clone());
+                        oauth = Some(service);
                     }
                 }
                 #[cfg(feature = "account")]
@@ -950,6 +1029,8 @@ impl ServiceProvider for SpJwtRustServiceProvider {
             },
             #[cfg(feature = "api-keys")]
             api_keys,
+            #[cfg(feature = "oauth-server")]
+            oauth,
             #[cfg(feature = "account")]
             email_verification,
             #[cfg(feature = "account")]
@@ -979,6 +1060,14 @@ impl ServiceProvider for SpJwtRustServiceProvider {
             let services = services.clone();
             app.routing().routes(move |route| {
                 crate::http::register_device_routes(route, services, device_service, limit);
+            });
+        }
+
+        #[cfg(feature = "oauth-server")]
+        if let Some(service) = services.oauth.clone() {
+            let cfg = services.config.oauth_server.clone();
+            app.routing().routes(move |route| {
+                crate::modules::oauth::register_oauth_routes(route, service, &cfg);
             });
         }
 

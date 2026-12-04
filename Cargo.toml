@@ -286,3 +286,40 @@ required-features = ["testing", "devices"]
 [[test]]
 name = "token_store_device_live"
 required-features = ["devices"]
+
+# SPAPI-47a (OAuth 2.0 authorization server core).
+[[test]]
+name = "oauth_protocol"
+required-features = ["oauth-server"]
+
+[[test]]
+name = "oauth_store_memory"
+required-features = ["oauth-server"]
+
+[[test]]
+name = "oauth_clients"
+required-features = ["oauth-server"]
+
+[[test]]
+name = "oauth_tokens"
+required-features = ["oauth-server"]
+
+[[test]]
+name = "oauth_endpoints"
+required-features = ["oauth-server"]
+
+[[test]]
+name = "oauth_middleware"
+required-features = ["oauth-server"]
+
+[[test]]
+name = "oauth_auth_code"
+required-features = ["oauth-server"]
+
+[[test]]
+name = "oauth_refresh"
+required-features = ["oauth-server"]
+
+[[test]]
+name = "oauth_store_sqlite"
+required-features = ["oauth-server"]
