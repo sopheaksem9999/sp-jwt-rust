@@ -633,12 +633,14 @@ impl SpJwtRustServiceProvider {
 
 /// Commands that must work before anything is configured: they create the first key pair or
 /// report what is missing, so `boot()` does not refuse to start for them.
-const BOOTSTRAP_COMMANDS: [&str; 5] = [
+const BOOTSTRAP_COMMANDS: [&str; 7] = [
     "sp-jwt:keys",
     "sp-jwt:validate",
     "sp-jwt:install",
     "sp-jwt:setup",
     "sp-jwt:mcp",
+    "sp-jwt:boost",
+    "sp-jwt:agent",
 ];
 
 /// Whether `args` (program name first) invoke one of [`BOOTSTRAP_COMMANDS`]: the first
