@@ -349,3 +349,7 @@ required-features = ["external-identities"]
 [[test]]
 name = "external_identity_sql"
 required-features = ["external-identities"]
+
+[[test]]
+name = "token_helper_modules"
+required-features = ["devices", "api-keys"]
