@@ -153,3 +153,20 @@ The crate defines its own `JwtPrincipal` and never depends on another auth crate
 ## License
 
 MIT
+
+## Console commands (`sp-jwt:`)
+
+All commands write only under `APP_BASE_PATH`, never print a key, token or `.env` value, and name settings only.
+
+| Command | What it does |
+| --- | --- |
+| `sp-jwt:validate [--json]` | Checks keys, hash keys, store and every enabled module (exit 1 on errors; warnings do not change the exit code). Runs on a fresh install. |
+| `sp-jwt:keys --generate / --rotate / --retire --kid / --revoke --kid` | Key management. Files are created `0600` with `O_EXCL`; `--force` replaces atomically; `--write-env` adds missing lines to `.env` and never changes an existing value; `--print-private-key` works only in local, testing, dev and development. No action flag exits 1. |
+| `sp-jwt:install [--keys] [--write-env]`, `sp-jwt:setup [--keys] [--write-env]` | Lists the package migrations (run `migrate`), optionally generates keys, checks the refresh hash key and the request guard, then validates. |
+| `sp-jwt:prune [--expired-days --revoked-days --chunk --dry-run --force --oauth]`, `sp-jwt:prune-devices` | Retention. Refuses without `--dry-run` or `--force`; bounded chunks and a batch ceiling; exits 1 on a store that cannot prune. A live refresh token keeps its access row; user tokens survive `prune-devices`. |
+| `sp-jwt:mcp --principal <id>` | Read-only stdio MCP server (tools `validate`, `jwks`, `config`); lines are limited to 64 KiB and stdout carries JSON-RPC only. |
+| `sp-jwt:boost [--command --principal]`, `sp-jwt:agent [--skill --rules --mcp --all --force]` | Register the MCP server in `.mcp.json` (merge, never overwrites an unparseable file; keys are re-sorted on rewrite) and install the agent skill and rules create-only. |
+
+External identities (`external-identities` feature): enable with `SP_JWT_EXTERNAL_IDENTITIES_ENABLED`. Provider tokens are stored only with `SP_JWT_EXTERNAL_STORE_PROVIDER_TOKENS` and encrypted with `APP_KEY` unless the host supplies `with_provider_token_cipher`. `sp-jwt:validate` errors on encrypted storage without a cipher and on unencrypted storage outside local and test environments.
+
+PostgreSQL note: the SQL stores (token rotation, retention, external identities) assume the default `READ COMMITTED` isolation; under `REPEATABLE READ` or `SERIALIZABLE` concurrent upserts and prune batches can fail with serialization errors, which surface as store errors (fail closed) and are retried a bounded number of times.

@@ -1,6 +1,15 @@
 //! `sp-jwt:*` console commands. Output names settings (keys, counts); it never prints an
 //! environment value, key or token. Commands are registered here and nowhere else:
 //! [`register_commands`] gets one line per command, behind its Cargo feature.
+//!
+//! Not ported from the PHP package (deliberate):
+//! - `agent-init`, the alias of `sp-jwt-auth:agent`: use `sp-jwt:agent`.
+//! - `validate --fix` and `AuthConfigPatcher`: they rewrite the host's `config/auth.php`; a
+//!   Rust host wires the guard in code (`Authenticate::via::<JwtGuard>()`), so there is
+//!   nothing to patch, and a command that edits source files is a larger risk than value.
+//! - `vendor:publish`: there is no published config; configuration is `SP_JWT_*` environment
+//!   variables and `SpJwtConfig`.
+//! - `SchemaColumnCache`: a PHP-only cache of the schema's columns; migrations here are typed.
 
 use laravel::console::{Commands, Console, clap};
 use laravel::container::Inject;
