@@ -278,3 +278,7 @@ required-features = ["devices"]
 [[test]]
 name = "device_validate"
 required-features = ["devices"]
+
+[[test]]
+name = "contract_harness_devices"
+required-features = ["testing", "devices"]

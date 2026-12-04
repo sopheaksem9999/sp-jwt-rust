@@ -46,7 +46,7 @@ if [ "$mode" = "suite" ]; then
   esac
 fi
 
-FEATURES="testing,mfa,first-factor-otp,sessions,account,api-keys"
+FEATURES="testing,mfa,first-factor-otp,sessions,account,api-keys,devices"
 js_cmd() { echo "(cd '$JS' && pnpm vitest run $1)"; }
 steps=()      # "name|command"
 add() { steps+=("$1|$2"); }
@@ -75,7 +75,7 @@ if [ "$mode" = "phase1" ] || [ "$mode" = "phase2" ]; then
 fi
 
 if [ "$dry" = 1 ]; then
-  echo "CONTRACT_MFA=1 CONTRACT_OTP=1 CONTRACT_SESSIONS=1 CONTRACT_ACCOUNT=1 CONTRACT_API_KEYS=1 cargo run --features $FEATURES --example contract_server -- --port <free> --print-env"
+  echo "CONTRACT_MFA=1 CONTRACT_OTP=1 CONTRACT_SESSIONS=1 CONTRACT_ACCOUNT=1 CONTRACT_API_KEYS=1 CONTRACT_DEVICES=1 cargo run --features $FEATURES --example contract_server -- --port <free> --print-env"
   for entry in "${steps[@]}"; do echo "${entry#*|}"; done
   exit 0
 fi
@@ -89,7 +89,7 @@ trap 'kill "${SERVER_PID:-0}" 2>/dev/null || true; rm -rf "$WORK"' EXIT
 
 # The harness always runs with every module: the Dart smoke drives them, and the JS suites need
 # them. They add seeded users and routes; the suites that do not use them never see them.
-export CONTRACT_MFA=1 CONTRACT_OTP=1 CONTRACT_SESSIONS=1 SP_CONTRACT_SESSIONS=1 CONTRACT_ACCOUNT=1 CONTRACT_API_KEYS=1
+export CONTRACT_MFA=1 CONTRACT_OTP=1 CONTRACT_SESSIONS=1 SP_CONTRACT_SESSIONS=1 CONTRACT_ACCOUNT=1 CONTRACT_API_KEYS=1 CONTRACT_DEVICES=1
 
 # The credentials travel over a pipe straight into this shell's environment (never a file).
 mkfifo "$WORK/env"
