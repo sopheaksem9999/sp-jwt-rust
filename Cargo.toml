@@ -51,7 +51,7 @@ laravel-rust = { version = "0.1", default-features = false, features = ["databas
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
-tokio = { version = "1", features = ["sync"] }
+tokio = { version = "1", features = ["sync", "time"] }
 uuid = { version = "1", features = ["v4", "v7", "serde"] }
 base64 = "0.22"
 jsonwebtoken = { version = "10", features = ["rust_crypto"] }
@@ -257,4 +257,8 @@ required-features = ["devices"]
 
 [[test]]
 name = "device_store"
+required-features = ["devices"]
+
+[[test]]
+name = "device_service"
 required-features = ["devices"]
