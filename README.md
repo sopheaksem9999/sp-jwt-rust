@@ -2,16 +2,18 @@
 
 JWT authentication for [Laravel Rust](https://laravel.com/rust/docs): short-lived access tokens, rotating opaque refresh tokens, JWKS, and (behind Cargo features) MFA/OTP, API keys, devices, sessions, an OAuth server and external identities. It is the Rust counterpart of the PHP package `sopheak/sp-jwt-auth` and speaks the same wire contract, so the existing JS and Dart clients work unchanged.
 
-Status: foundation (config, errors, subject contracts, store abstraction, provider). Token issuing, keys and routes land in the following releases.
+Status: pre-release (`0.1.0`). See the [JWT Rust guide](docs/index.md) for setup, configuration, and supported modules.
 
 ## Install
 
 ```toml
 [dependencies]
-sp-jwt-rust = "0.1"
+sp-jwt-rust = { path = "../sp-jwt-rust" }
 # another database driver:
-# sp-jwt-rust = { version = "0.1", default-features = false, features = ["jwt", "jwks", "postgres"] }
+# sp-jwt-rust = { path = "../sp-jwt-rust", default-features = false, features = ["jwt", "jwks", "postgres"] }
 ```
+
+To update the website after editing the guide, run `npm run docs:sync-rust` in the sibling `sp-jwt-auth-docs` checkout and commit the synced pages and sidebar there.
 
 ## Host wiring
 
