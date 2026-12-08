@@ -693,7 +693,8 @@ impl ServiceProvider for SpJwtRustServiceProvider {
             return;
         }
         // The package's migrations, run by `migrate` with the host's.
-        let package_migrations = laravel::db::migrations!("database/migrations");
+        laravel::db::migrations!(fn migrations = "database/migrations");
+        let package_migrations = migrations();
         app.instance(crate::console::PackageMigrations(
             package_migrations.by_name().keys().copied().collect(),
         ));
