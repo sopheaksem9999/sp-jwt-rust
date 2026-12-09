@@ -220,6 +220,8 @@ impl SpJwtRustServiceProvider {
         self
     }
 
+    // Only the test harness (`testing.rs`) calls it, so it exists only where that module does.
+    #[cfg(any(test, feature = "testing"))]
     pub(crate) fn has_subject_resolver(&self) -> bool {
         self.registry.resolver.is_some()
     }
