@@ -20,6 +20,9 @@ pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
         return Ok(());
     }
     let bin = binary(tx);
+    if tx.schema().has_table("sp_jwt_external_identities").await? {
+        return Ok(());
+    }
     tx.schema()
         .create("sp_jwt_external_identities", |table| {
             table.uuid("id").primary();

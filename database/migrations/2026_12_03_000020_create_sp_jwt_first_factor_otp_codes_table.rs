@@ -4,6 +4,13 @@
 use laravel::db::AnyTransaction;
 
 pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
+    if tx
+        .schema()
+        .has_table("sp_jwt_first_factor_otp_codes")
+        .await?
+    {
+        return Ok(());
+    }
     tx.schema()
         .create("sp_jwt_first_factor_otp_codes", |table| {
             table.uuid("id").primary();
@@ -22,10 +29,16 @@ pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
             table.timestamps();
 
             table.index(["channel"]).name("sp_jwt_ffotp_channel_index");
-            table.index(["destination_hash"]).name("sp_jwt_ffotp_destination_index");
+            table
+                .index(["destination_hash"])
+                .name("sp_jwt_ffotp_destination_index");
             table.index(["purpose"]).name("sp_jwt_ffotp_purpose_index");
-            table.index(["expires_at"]).name("sp_jwt_ffotp_expiry_index");
-            table.index(["verified_at"]).name("sp_jwt_ffotp_verified_index");
+            table
+                .index(["expires_at"])
+                .name("sp_jwt_ffotp_expiry_index");
+            table
+                .index(["verified_at"])
+                .name("sp_jwt_ffotp_verified_index");
             table
                 .index(["destination_hash", "purpose", "expires_at"])
                 .name("sp_jwt_ffotp_active_index");

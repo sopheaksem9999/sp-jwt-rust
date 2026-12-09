@@ -6,26 +6,39 @@
 use laravel::db::AnyTransaction;
 
 pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
-    tx.schema()
-        .create("sp_jwt_mfa_challenges", |table| {
-            table.uuid("id").primary();
-            table.string("user_type");
-            table.string("user_id").length(64);
-            table.uuid("session_id");
-            table.json("context");
-            table.json("methods");
-            table.timestamp("completed_at").nullable();
-            table.timestamp("expires_at");
-            table.timestamps();
+    if !tx.schema().has_table("sp_jwt_mfa_challenges").await? {
+        tx.schema()
+            .create("sp_jwt_mfa_challenges", |table| {
+                table.uuid("id").primary();
+                table.string("user_type");
+                table.string("user_id").length(64);
+                table.uuid("session_id");
+                table.json("context");
+                table.json("methods");
+                table.timestamp("completed_at").nullable();
+                table.timestamp("expires_at");
+                table.timestamps();
 
-            // Explicit names, as the PHP migration.
-            table.index(["session_id"]).name("sp_jwt_mfa_challenges_session_index");
-            table.index(["completed_at"]).name("sp_jwt_mfa_challenges_completed_index");
-            table.index(["expires_at"]).name("sp_jwt_mfa_challenges_expiry_index");
-            table.index(["user_type", "user_id"]).name("sp_jwt_mfa_challenges_user_index");
-        })
-        .await?;
+                // Explicit names, as the PHP migration.
+                table
+                    .index(["session_id"])
+                    .name("sp_jwt_mfa_challenges_session_index");
+                table
+                    .index(["completed_at"])
+                    .name("sp_jwt_mfa_challenges_completed_index");
+                table
+                    .index(["expires_at"])
+                    .name("sp_jwt_mfa_challenges_expiry_index");
+                table
+                    .index(["user_type", "user_id"])
+                    .name("sp_jwt_mfa_challenges_user_index");
+            })
+            .await?;
+    }
 
+    if tx.schema().has_table("sp_jwt_mfa_otp_codes").await? {
+        return Ok(());
+    }
     tx.schema()
         .create("sp_jwt_mfa_otp_codes", |table| {
             table.uuid("id").primary();
@@ -43,13 +56,27 @@ pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
             table.timestamp("expires_at");
             table.timestamps();
 
-            table.index(["challenge_id"]).name("sp_jwt_mfa_otp_codes_challenge_index");
-            table.index(["channel"]).name("sp_jwt_mfa_otp_codes_channel_index");
-            table.index(["destination_hash"]).name("sp_jwt_mfa_otp_codes_destination_index");
-            table.index(["hash_key_id"]).name("sp_jwt_mfa_otp_codes_hash_key_index");
-            table.index(["last_sent_at"]).name("sp_jwt_mfa_otp_codes_last_sent_index");
-            table.index(["verified_at"]).name("sp_jwt_mfa_otp_codes_verified_index");
-            table.index(["expires_at"]).name("sp_jwt_mfa_otp_codes_expiry_index");
+            table
+                .index(["challenge_id"])
+                .name("sp_jwt_mfa_otp_codes_challenge_index");
+            table
+                .index(["channel"])
+                .name("sp_jwt_mfa_otp_codes_channel_index");
+            table
+                .index(["destination_hash"])
+                .name("sp_jwt_mfa_otp_codes_destination_index");
+            table
+                .index(["hash_key_id"])
+                .name("sp_jwt_mfa_otp_codes_hash_key_index");
+            table
+                .index(["last_sent_at"])
+                .name("sp_jwt_mfa_otp_codes_last_sent_index");
+            table
+                .index(["verified_at"])
+                .name("sp_jwt_mfa_otp_codes_verified_index");
+            table
+                .index(["expires_at"])
+                .name("sp_jwt_mfa_otp_codes_expiry_index");
             table
                 .foreign(["challenge_id"])
                 .references("sp_jwt_mfa_challenges", ["id"])

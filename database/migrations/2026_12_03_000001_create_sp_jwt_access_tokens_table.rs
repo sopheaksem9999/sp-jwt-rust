@@ -6,6 +6,9 @@
 use laravel::db::AnyTransaction;
 
 pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
+    if tx.schema().has_table("sp_jwt_access_tokens").await? {
+        return Ok(());
+    }
     tx.schema()
         .create("sp_jwt_access_tokens", |table| {
             table.uuid("id").primary();
@@ -29,13 +32,27 @@ pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
             table.timestamps();
 
             // Explicit names, as the PHP migration.
-            table.index(["session_id"]).name("sp_jwt_access_tokens_session_index");
-            table.index(["device_id"]).name("sp_jwt_access_tokens_device_index");
-            table.index(["key_id"]).name("sp_jwt_access_tokens_key_index");
-            table.index(["last_used_at"]).name("sp_jwt_access_tokens_last_used_index");
-            table.index(["revoked_at"]).name("sp_jwt_access_tokens_revoked_index");
-            table.index(["expires_at"]).name("sp_jwt_access_tokens_expiry_index");
-            table.index(["user_type", "user_id"]).name("sp_jwt_access_tokens_user_index");
+            table
+                .index(["session_id"])
+                .name("sp_jwt_access_tokens_session_index");
+            table
+                .index(["device_id"])
+                .name("sp_jwt_access_tokens_device_index");
+            table
+                .index(["key_id"])
+                .name("sp_jwt_access_tokens_key_index");
+            table
+                .index(["last_used_at"])
+                .name("sp_jwt_access_tokens_last_used_index");
+            table
+                .index(["revoked_at"])
+                .name("sp_jwt_access_tokens_revoked_index");
+            table
+                .index(["expires_at"])
+                .name("sp_jwt_access_tokens_expiry_index");
+            table
+                .index(["user_type", "user_id"])
+                .name("sp_jwt_access_tokens_user_index");
             table
                 .index(["subject_type", "subject_id"])
                 .name("sp_jwt_access_tokens_subject_index");

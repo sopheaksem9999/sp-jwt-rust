@@ -8,7 +8,10 @@ pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
     if tx.schema().has_table("sp_oauth_device_codes").await?
         && !tx
             .schema()
-            .has_index("sp_oauth_device_codes", "sp_oauth_device_codes_pending_index")
+            .has_index(
+                "sp_oauth_device_codes",
+                "sp_oauth_device_codes_pending_index",
+            )
             .await?
     {
         tx.schema()

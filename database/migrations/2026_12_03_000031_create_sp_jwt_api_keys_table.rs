@@ -4,6 +4,9 @@
 use laravel::db::AnyTransaction;
 
 pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
+    if tx.schema().has_table("sp_jwt_api_keys").await? {
+        return Ok(());
+    }
     tx.schema()
         .create("sp_jwt_api_keys", |table| {
             table.uuid("id").primary();
@@ -30,12 +33,18 @@ pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
             table
                 .unique(["public_id"])
                 .name("sp_jwt_api_keys_public_id_unique");
-            table.index(["hash_key_id"]).name("sp_jwt_api_keys_hash_key_index");
+            table
+                .index(["hash_key_id"])
+                .name("sp_jwt_api_keys_hash_key_index");
             table
                 .index(["last_used_at"])
                 .name("sp_jwt_api_keys_last_used_index");
-            table.index(["revoked_at"]).name("sp_jwt_api_keys_revoked_index");
-            table.index(["expires_at"]).name("sp_jwt_api_keys_expiry_index");
+            table
+                .index(["revoked_at"])
+                .name("sp_jwt_api_keys_revoked_index");
+            table
+                .index(["expires_at"])
+                .name("sp_jwt_api_keys_expiry_index");
             table
                 .index(["owner_type", "owner_id"])
                 .name("sp_jwt_api_keys_owner_index");
