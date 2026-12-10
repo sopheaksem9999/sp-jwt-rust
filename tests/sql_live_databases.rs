@@ -162,7 +162,7 @@ const PHP_UUID_SCHEMA_SQL: &[&str] = &[
 #[ignore = "needs SP_JWT_TEST_POSTGRES_URL"]
 #[laravel::test(app = postgres)]
 async fn postgres_php_uuid_schema_issue_rotate_revoke_sessions_and_concurrent(app: Application) {
-    use laravel::db::sqlx::AssertSqlSafe;
+    use laravel::db::AssertSqlSafe;
     use sp_jwt_rust::SessionStore;
 
     let conn = laravel::db::default_connection().unwrap();

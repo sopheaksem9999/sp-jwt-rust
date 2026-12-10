@@ -36,10 +36,10 @@ async fn migrated(app: &Application) -> Arc<SqlFirstFactorOtpStore> {
     Arc::new(SqlFirstFactorOtpStore::new(None))
 }
 
-async fn rows(sql: &str) -> Vec<laravel::db::AnyRow> {
+async fn rows(sql: &str) -> Vec<laravel::db::Row> {
     laravel::db::default_connection()
         .unwrap()
-        .query(laravel::db::sqlx::AssertSqlSafe(sql.to_owned()))
+        .query(laravel::db::AssertSqlSafe(sql.to_owned()))
         .select()
         .await
         .unwrap()
@@ -274,7 +274,7 @@ async fn concurrent_resends_leave_exactly_one_open_code(app: Application) {
         );
         laravel::db::default_connection()
             .unwrap()
-            .query(laravel::db::sqlx::AssertSqlSafe(
+            .query(laravel::db::AssertSqlSafe(
                 "DELETE FROM sp_jwt_first_factor_otp_codes".to_owned(),
             ))
             .update()

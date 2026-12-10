@@ -1,7 +1,7 @@
 //! SPAPI-113: package migrations against both an empty database and a database whose
 //! `sp_jwt_*` / `sp_oauth_*` tables were already created by the PHP `sp-jwt-auth` package.
 
-use laravel::db::sqlx::AssertSqlSafe;
+use laravel::db::AssertSqlSafe;
 use laravel::foundation::Application;
 use laravel::testing::prelude::*;
 use sp_jwt_rust::SpJwtRustServiceProvider;

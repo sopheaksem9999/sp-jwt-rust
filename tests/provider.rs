@@ -103,7 +103,7 @@ async fn migrations_are_registered_and_valid_on_sqlite(_app: Application) {
     // the SELECTs of the plan: both tables are queryable and empty
     for table in ["sp_jwt_access_tokens", "sp_jwt_refresh_tokens"] {
         let rows = db
-            .query(laravel::db::sqlx::AssertSqlSafe(format!(
+            .query(laravel::db::AssertSqlSafe(format!(
                 "SELECT id FROM {table}"
             )))
             .select()
@@ -470,7 +470,7 @@ async fn foreign_keys_cascade_and_null_on_delete_and_a_second_migrate_is_a_no_op
     let count = |table: &'static str| async move {
         let db = laravel::db::default_connection().unwrap();
         let rows = db
-            .query(laravel::db::sqlx::AssertSqlSafe(format!(
+            .query(laravel::db::AssertSqlSafe(format!(
                 "SELECT id FROM {table}"
             )))
             .select()

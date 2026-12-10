@@ -70,10 +70,10 @@ async fn migrated(app: &Application) {
     app.command("migrate").await.assert_successful();
 }
 
-async fn rows(sql: &str) -> Vec<laravel::db::AnyRow> {
+async fn rows(sql: &str) -> Vec<laravel::db::Row> {
     laravel::db::default_connection()
         .unwrap()
-        .query(laravel::db::sqlx::AssertSqlSafe(sql.to_owned()))
+        .query(laravel::db::AssertSqlSafe(sql.to_owned()))
         .select()
         .await
         .unwrap()
@@ -82,7 +82,7 @@ async fn rows(sql: &str) -> Vec<laravel::db::AnyRow> {
 async fn exec(sql: &str) {
     laravel::db::default_connection()
         .unwrap()
-        .query(laravel::db::sqlx::AssertSqlSafe(sql.to_owned()))
+        .query(laravel::db::AssertSqlSafe(sql.to_owned()))
         .update()
         .await
         .unwrap();

@@ -54,7 +54,7 @@ async fn live_rows(user: &str) -> usize {
     for table in ["sp_jwt_access_tokens", "sp_jwt_refresh_tokens"] {
         live += laravel::db::default_connection()
             .unwrap()
-            .query(laravel::db::sqlx::AssertSqlSafe(format!(
+            .query(laravel::db::AssertSqlSafe(format!(
                 "SELECT id FROM {table} WHERE user_id = '{user}' AND revoked_at IS NULL"
             )))
             .select()

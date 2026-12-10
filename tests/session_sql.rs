@@ -5,7 +5,7 @@ mod session_common;
 use std::cell::RefCell;
 use std::sync::Arc;
 
-use laravel::db::sqlx::AssertSqlSafe;
+use laravel::db::AssertSqlSafe;
 use laravel::foundation::Application;
 use laravel::testing::prelude::*;
 use session_common::*;

@@ -429,7 +429,7 @@ async fn sqlite_migration_creates_both_tables_with_unique_constraint(app: Applic
     s.insert(d.clone()).await.unwrap();
     s.upsert_link(&d.id, "user", "7", NOW).await.unwrap();
     let db = laravel::db::default_connection().unwrap();
-    let q = |text: &str| laravel::db::sqlx::AssertSqlSafe(text.to_owned());
+    let q = |text: &str| laravel::db::AssertSqlSafe(text.to_owned());
     // the (device, type, user) triple is unique at the database level
     let dup = db
         .query(q(

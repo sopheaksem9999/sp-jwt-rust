@@ -41,7 +41,7 @@ async fn live_rows(user: &str) -> usize {
     for table in ["sp_jwt_access_tokens", "sp_jwt_refresh_tokens"] {
         live += laravel::db::default_connection()
             .unwrap()
-            .query(laravel::db::sqlx::AssertSqlSafe(format!(
+            .query(laravel::db::AssertSqlSafe(format!(
                 "SELECT id FROM {table} WHERE user_id = '{user}' AND revoked_at IS NULL"
             )))
             .select()
@@ -298,7 +298,7 @@ async fn mysql_device_revoke_race_under_read_committed(app: Application) {
     app.command("migrate").await.assert_successful();
     let rows = laravel::db::default_connection()
         .unwrap()
-        .query(laravel::db::sqlx::AssertSqlSafe(
+        .query(laravel::db::AssertSqlSafe(
             "SELECT @@transaction_isolation AS level".to_owned(),
         ))
         .select()

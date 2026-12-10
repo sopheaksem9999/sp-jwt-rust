@@ -83,7 +83,7 @@ async fn normal_boot_and_other_invocations_still_fail_closed() {
 }
 
 #[laravel::test]
-#[should_panic(expected = "failed to boot")]
+#[should_panic(expected = "SpJwtRustServiceProvider: invalid configuration")]
 async fn a_request_to_an_unconfigured_app_is_never_answered_with_success() {
     let app = fresh_serve();
     let status = app

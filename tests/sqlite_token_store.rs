@@ -100,7 +100,7 @@ fn pair(n: u128, session: u128, user: &str) -> IssuedRows {
 
 async fn count(table: &'static str) -> usize {
     let db = laravel::db::default_connection().unwrap();
-    db.query(laravel::db::sqlx::AssertSqlSafe(format!(
+    db.query(laravel::db::AssertSqlSafe(format!(
         "SELECT id FROM {table}"
     )))
     .select()
@@ -229,7 +229,7 @@ async fn timestamps_are_canonical_utc_text_and_parse_back(app: Application) {
         (NOW, NOW + 900, Some(NOW + 1), Some(NOW + 2))
     );
     // a PHP-written row (Y-m-d H:i:s text) parses the same way
-    db.query(laravel::db::sqlx::AssertSqlSafe(
+    db.query(laravel::db::AssertSqlSafe(
         "UPDATE sp_jwt_access_tokens SET expires_at = '2030-02-03 04:05:06'".to_owned(),
     ))
     .statement()
@@ -539,7 +539,7 @@ async fn fk_replaced_by_set_null_on_delete_and_access_cascade_delete(app: Applic
     let delete = |table: &'static str, id: Uuid| {
         let db = db.clone();
         async move {
-            db.query(laravel::db::sqlx::AssertSqlSafe(format!(
+            db.query(laravel::db::AssertSqlSafe(format!(
                 "DELETE FROM {table} WHERE id = ?"
             )))
             .bind(id)
@@ -776,7 +776,7 @@ async fn json_null_scopes_and_claims_in_a_php_written_row_read_as_empty(app: App
     store.insert_pair(rows.clone()).await.unwrap();
     let db = laravel::db::default_connection().unwrap();
     for table in ["sp_jwt_access_tokens", "sp_jwt_refresh_tokens"] {
-        db.query(laravel::db::sqlx::AssertSqlSafe(format!(
+        db.query(laravel::db::AssertSqlSafe(format!(
             "UPDATE {table} SET scopes = 'null', claims = 'null'"
         )))
         .statement()
@@ -788,7 +788,7 @@ async fn json_null_scopes_and_claims_in_a_php_written_row_read_as_empty(app: App
     let refresh = store.find_refresh(rows.refresh.id).await.unwrap().unwrap();
     assert!(refresh.scopes.is_empty() && refresh.claims.is_empty());
     // a scalar that is not a list/object is still refused (fail closed)
-    db.query(laravel::db::sqlx::AssertSqlSafe(
+    db.query(laravel::db::AssertSqlSafe(
         "UPDATE sp_jwt_access_tokens SET scopes = '\"x\"'".to_owned(),
     ))
     .statement()

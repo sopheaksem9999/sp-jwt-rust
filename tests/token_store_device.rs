@@ -342,7 +342,7 @@ async fn sql_count() -> (usize, usize) {
         .enumerate()
     {
         out[n] = db
-            .query(laravel::db::sqlx::AssertSqlSafe(format!(
+            .query(laravel::db::AssertSqlSafe(format!(
                 "SELECT id FROM {table}"
             )))
             .select()

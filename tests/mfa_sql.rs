@@ -47,10 +47,10 @@ async fn migrated(app: &Application) -> (SqlMfaStore, SqlTotpStore) {
     (SqlMfaStore::new(None), SqlTotpStore::new(None))
 }
 
-async fn rows(sql: &str) -> Vec<laravel::db::AnyRow> {
+async fn rows(sql: &str) -> Vec<laravel::db::Row> {
     laravel::db::default_connection()
         .unwrap()
-        .query(laravel::db::sqlx::AssertSqlSafe(sql.to_owned()))
+        .query(laravel::db::AssertSqlSafe(sql.to_owned()))
         .select()
         .await
         .unwrap()
@@ -208,7 +208,7 @@ async fn migrations_create_tables_with_php_columns_and_unique_index(app: Applica
     );
     let raw = laravel::db::default_connection()
         .unwrap()
-        .query(laravel::db::sqlx::AssertSqlSafe(
+        .query(laravel::db::AssertSqlSafe(
             "INSERT INTO sp_jwt_totp_factors (id, user_type, user_id, secret_encrypted) \
              VALUES ('x', 'user', '1', 'e')"
                 .to_owned(),
@@ -527,7 +527,7 @@ async fn delete_factor_removes_recovery_codes_without_relying_on_fk(app: Applica
     // Foreign keys off: only the store's own explicit delete can remove the codes.
     laravel::db::default_connection()
         .unwrap()
-        .query(laravel::db::sqlx::AssertSqlSafe(
+        .query(laravel::db::AssertSqlSafe(
             "PRAGMA foreign_keys = OFF".to_owned(),
         ))
         .statement()

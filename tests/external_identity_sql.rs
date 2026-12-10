@@ -60,7 +60,7 @@ async fn migrated(app: &Application) {
 async fn exec(sql: &str) -> u64 {
     laravel::db::default_connection()
         .unwrap()
-        .query(laravel::db::sqlx::AssertSqlSafe(sql.to_owned()))
+        .query(laravel::db::AssertSqlSafe(sql.to_owned()))
         .update()
         .await
         .unwrap()
@@ -69,7 +69,7 @@ async fn exec(sql: &str) -> u64 {
 async fn count(filter: &str) -> i64 {
     let rows = laravel::db::default_connection()
         .unwrap()
-        .query(laravel::db::sqlx::AssertSqlSafe(format!(
+        .query(laravel::db::AssertSqlSafe(format!(
             "SELECT COUNT(*) AS n FROM {TABLE} WHERE {filter}"
         )))
         .select()
@@ -90,7 +90,7 @@ async fn raw_text(column: &str, provider: &str, subject: &str) -> Option<String>
         "TEXT"
     };
     let rows = conn
-        .query(laravel::db::sqlx::AssertSqlSafe(format!(
+        .query(laravel::db::AssertSqlSafe(format!(
             "SELECT CAST({column} AS {text}) AS c FROM {TABLE} WHERE provider = '{provider}' AND provider_user_id = '{subject}'"
         )))
         .select()
@@ -153,7 +153,7 @@ async fn sqlite_migration_creates_table_with_unique_constraint_and_indexes(app: 
     exec(&insert("00000000-0000-0000-0000-000000000001")).await;
     let dup = laravel::db::default_connection()
         .unwrap()
-        .query(laravel::db::sqlx::AssertSqlSafe(insert(
+        .query(laravel::db::AssertSqlSafe(insert(
             "00000000-0000-0000-0000-000000000002",
         )))
         .update()
@@ -233,7 +233,7 @@ async fn sqlite_conflicting_link_returns_forbidden_and_does_not_modify_the_row(a
     let snapshot = async || {
         let rows = laravel::db::default_connection()
             .unwrap()
-            .query(laravel::db::sqlx::AssertSqlSafe(format!(
+            .query(laravel::db::AssertSqlSafe(format!(
                 "SELECT * FROM {TABLE} WHERE provider = 'github'"
             )))
             .select()
