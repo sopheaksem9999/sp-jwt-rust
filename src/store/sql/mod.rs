@@ -59,7 +59,7 @@ use super::{
 use crate::error::{BoxFuture, SpJwtError, SpJwtResult};
 
 /// Retries of a transaction cancelled by a deadlock, serialization failure or SQLite `BUSY`.
-pub(crate) const ATTEMPTS: u32 = 3;
+pub(crate) const ATTEMPTS: u32 = 12;
 /// Revokes lock rows a rotation is inserting around, so on MySQL they can lose a deadlock more
 /// than once under heavy contention; a revoke is worth more retries than a rotation.
 pub(crate) const REVOKE_ATTEMPTS: u32 = 10;
