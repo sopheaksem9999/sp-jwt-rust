@@ -31,8 +31,8 @@ use crate::modules::oauth::records::{
     OAuthConsentRecord, OAuthDeviceCodeRecord, OAuthRefreshRecord, PruneCounts,
 };
 use crate::store::sql::{
-    ATTEMPTS, Dialect, REVOKE_ATTEMPTS, connect, get, json_map, json_strings, opt_ts, read_ts,
-    recover, ts,
+    ATTEMPTS, Dialect, PgSchema, PgSchemaCache, REVOKE_ATTEMPTS, connect, get, json_map,
+    json_strings, opt_ts, read_ts, recover, ts,
 };
 
 const CLIENTS: &str = "sp_oauth_clients";
@@ -159,7 +159,7 @@ fn select(table: &str, columns: &[&str], filter: &str) -> String {
     format!("SELECT {} FROM {table} WHERE {filter}", columns.join(", "))
 }
 
-fn insert(d: Dialect, table: &str, columns: &[&str], extra: &[&str]) -> String {
+fn insert(d: Dialect, table: &str, columns: &[&str], extra: &[&str], pg: &PgSchema) -> String {
     let all: Vec<&str> = columns
         .iter()
         .copied()
@@ -168,7 +168,7 @@ fn insert(d: Dialect, table: &str, columns: &[&str], extra: &[&str]) -> String {
     format!(
         "INSERT INTO {table} ({}) VALUES ({})",
         all.join(", "),
-        d.list(all.len())
+        pg.list_cols(d, table, &all)
     )
 }
 
@@ -232,37 +232,49 @@ const PENDING_LIVE: &str = "status = 'pending' AND consumed_at IS NULL";
 /// polled before) the caller read, and is unconsumed. Placeholders are positional and the text
 /// is built from constants only.
 fn device_cas_sql(d: Dialect, patch: &DeviceCodePatch, known_poll: bool) -> String {
+    device_cas_sql_with(d, patch, known_poll, PgSchema::empty())
+}
+
+fn device_cas_sql_with(
+    d: Dialect,
+    patch: &DeviceCodePatch,
+    known_poll: bool,
+    pg: &PgSchema,
+) -> String {
     let mut n = 0;
-    let mut next = || {
+    let mut next_col = |col: Option<&str>| {
         n += 1;
-        d.ph(n)
+        match col {
+            Some(c) => pg.ph(d, DEVICES, c, n),
+            None => d.ph(n),
+        }
     };
     let mut sets: Vec<String> = Vec::new();
     if patch.status.is_some() {
-        sets.push(format!("status = {}", next()));
+        sets.push(format!("status = {}", next_col(None)));
     }
     if patch.user.is_some() {
-        sets.push(format!("user_type = {}", next()));
-        sets.push(format!("user_id = {}", next()));
+        sets.push(format!("user_type = {}", next_col(None)));
+        sets.push(format!("user_id = {}", next_col(Some("user_id"))));
     }
     if patch.scopes.is_some() {
-        sets.push(format!("scopes = {}", next()));
+        sets.push(format!("scopes = {}", next_col(Some("scopes"))));
     }
     if patch.interval_seconds.is_some() {
-        sets.push(format!("interval_seconds = {}", next()));
+        sets.push(format!("interval_seconds = {}", next_col(None)));
     }
     if patch.last_polled_at.is_some() {
-        sets.push(format!("last_polled_at = {}", next()));
+        sets.push(format!("last_polled_at = {}", next_col(None)));
     }
     if patch.consumed_at.is_some() {
-        sets.push(format!("consumed_at = {}", next()));
+        sets.push(format!("consumed_at = {}", next_col(None)));
     }
-    sets.push(format!("updated_at = {}", next()));
-    let id = next();
-    let status = next();
-    let interval = next();
+    sets.push(format!("updated_at = {}", next_col(None)));
+    let id = next_col(None);
+    let status = next_col(None);
+    let interval = next_col(None);
     let polled = if known_poll {
-        format!("last_polled_at = {}", next())
+        format!("last_polled_at = {}", next_col(None))
     } else {
         "last_polled_at IS NULL".to_owned()
     };
@@ -283,6 +295,10 @@ fn stale_tokens(d: Dialect) -> String {
 
 impl OAuthSql {
     pub fn render(d: Dialect) -> Self {
+        Self::render_with(d, PgSchema::empty())
+    }
+
+    pub(crate) fn render_with(d: Dialect, pg: &PgSchema) -> Self {
         let ph = |n| d.ph(n);
         let exact = |n| d.exact(n);
         let lock = matches!(d, Dialect::Postgres | Dialect::Mysql);
@@ -306,7 +322,7 @@ impl OAuthSql {
         };
         let stale_codes = format!("expires_at < {}", ph(1));
         Self {
-            insert_client: insert(d, CLIENTS, &CLIENT_COLUMNS, &["updated_at"]),
+            insert_client: insert(d, CLIENTS, &CLIENT_COLUMNS, &["updated_at"], pg),
             select_client: select(CLIENTS, &CLIENT_COLUMNS, &format!("id = {}", ph(1))),
             update_client_secret: format!(
                 "UPDATE {CLIENTS} SET confidential = {}, secret_hash = {}, hash_key_id = {}, \
@@ -318,8 +334,8 @@ impl OAuthSql {
                 ph(5)
             ),
             revoke_client: revoke(CLIENTS),
-            insert_access: insert(d, ACCESS, &ACCESS_COLUMNS, &["updated_at"]),
-            insert_refresh: insert(d, REFRESH, &REFRESH_COLUMNS, &["updated_at"]),
+            insert_access: insert(d, ACCESS, &ACCESS_COLUMNS, &["updated_at"], pg),
+            insert_refresh: insert(d, REFRESH, &REFRESH_COLUMNS, &["updated_at"], pg),
             select_access_by_public_id: select(
                 ACCESS,
                 &ACCESS_COLUMNS,
@@ -377,7 +393,7 @@ impl OAuthSql {
             }),
             revoke_family_access: revoke_family(ACCESS),
             revoke_family_refresh: revoke_family(REFRESH),
-            insert_code: insert(d, CODES, &CODE_COLUMNS, &[]),
+            insert_code: insert(d, CODES, &CODE_COLUMNS, &[], pg),
             select_code: select(CODES, &CODE_COLUMNS, &format!("id = {}", ph(1))),
             consume_code: format!(
                 "UPDATE {CODES} SET revoked_at = {}, family_id = {}, updated_at = {} \
@@ -410,12 +426,12 @@ impl OAuthSql {
                  AND user_id = {}",
                 ph(1),
                 exact(2),
-                exact(3)
+                pg.exact(d, CONSENTS, "user_id", 3)
             ),
-            insert_consent: insert(d, CONSENTS, &CONSENT_COLUMNS, &[]),
+            insert_consent: insert(d, CONSENTS, &CONSENT_COLUMNS, &[], pg),
             update_consent: format!(
                 "UPDATE {CONSENTS} SET scopes = {}, revoked_at = NULL WHERE id = {}",
-                ph(1),
+                pg.ph(d, CONSENTS, "scopes", 1),
                 ph(2)
             ),
             select_consent: select(
@@ -425,7 +441,7 @@ impl OAuthSql {
                     "client_id = {} AND user_type = {} AND user_id = {}",
                     ph(1),
                     exact(2),
-                    exact(3)
+                    pg.exact(d, CONSENTS, "user_id", 3)
                 ),
             ),
             revoke_consent: format!(
@@ -436,7 +452,7 @@ impl OAuthSql {
                 ph(2),
                 ph(3),
                 exact(4),
-                exact(5)
+                pg.exact(d, CONSENTS, "user_id", 5)
             ),
             select_stale_refresh_ids: format!(
                 "SELECT id FROM {REFRESH} WHERE {} ORDER BY id LIMIT {}",
@@ -460,7 +476,7 @@ impl OAuthSql {
                 stale_tokens(d)
             ),
             count_stale_codes: format!("SELECT COUNT(*) AS n FROM {CODES} WHERE {stale_codes}"),
-            insert_device: insert(d, DEVICES, &DEVICE_COLUMNS, &["updated_at"]),
+            insert_device: insert(d, DEVICES, &DEVICE_COLUMNS, &["updated_at"], pg),
             select_device_by_public_id: select(
                 DEVICES,
                 &DEVICE_COLUMNS,
@@ -503,6 +519,7 @@ fn delete_ids(d: Dialect, table: &str, count: usize) -> String {
 #[derive(Debug, Clone)]
 pub struct SqlOAuthStore {
     connection: Option<String>,
+    pg_schema: PgSchemaCache,
     /// Renders statements for another dialect than the connection's (tests only).
     #[cfg(feature = "testing")]
     dialect: Option<Dialect>,
@@ -513,6 +530,7 @@ impl SqlOAuthStore {
     pub fn new(connection: Option<&str>) -> Self {
         Self {
             connection: connection.map(str::to_owned),
+            pg_schema: PgSchemaCache::new(),
             #[cfg(feature = "testing")]
             dialect: None,
         }
@@ -887,11 +905,15 @@ impl OAuthClientStore for SqlOAuthStore {
     fn insert<'a>(&'a self, record: OAuthClientRecord) -> BoxFuture<'a, SpJwtResult<()>> {
         Box::pin(async move {
             let (conn, d) = self.conn()?;
-            bind_client(conn.query(sql(OAuthSql::render(d).insert_client)), &record)?
-                .statement()
-                .await
-                .map(|_| ())
-                .map_err(|_| query_error())
+            let pg = self.pg_schema.get(&conn, d).await?;
+            bind_client(
+                conn.query(sql(OAuthSql::render_with(d, pg).insert_client)),
+                &record,
+            )?
+            .statement()
+            .await
+            .map(|_| ())
+            .map_err(|_| query_error())
         })
     }
 
@@ -944,7 +966,8 @@ impl OAuthTokenStore for SqlOAuthStore {
     fn insert_access<'a>(&'a self, record: OAuthAccessRecord) -> BoxFuture<'a, SpJwtResult<bool>> {
         Box::pin(async move {
             let (conn, d) = self.conn()?;
-            let text = OAuthSql::render(d);
+            let pg = self.pg_schema.get(&conn, d).await?;
+            let text = OAuthSql::render_with(d, pg);
             let inserted = bind_access(conn.query(sql(text.insert_access.clone())), &record)?
                 .statement()
                 .await;
@@ -967,7 +990,8 @@ impl OAuthTokenStore for SqlOAuthStore {
     ) -> BoxFuture<'a, SpJwtResult<bool>> {
         Box::pin(async move {
             let (conn, d) = self.conn()?;
-            let text = OAuthSql::render(d);
+            let pg = self.pg_schema.get(&conn, d).await?;
+            let text = OAuthSql::render_with(d, pg);
             let (t, a, r) = (&text, &access, &refresh);
             let stored = conn
                 .transaction_with_attempts(ATTEMPTS, async |tx| {
@@ -1059,7 +1083,8 @@ impl OAuthTokenStore for SqlOAuthStore {
     ) -> BoxFuture<'a, SpJwtResult<bool>> {
         Box::pin(async move {
             let (conn, d) = self.conn()?;
-            let text = OAuthSql::render(d);
+            let pg = self.pg_schema.get(&conn, d).await?;
+            let text = OAuthSql::render_with(d, pg);
             let at = ts(now)?;
             let (t, a, r) = (&text, &next_access, &next_refresh);
             let result = conn
@@ -1227,11 +1252,15 @@ impl OAuthGrantStore for SqlOAuthStore {
     fn insert_code<'a>(&'a self, record: OAuthCodeRecord) -> BoxFuture<'a, SpJwtResult<()>> {
         Box::pin(async move {
             let (conn, d) = self.conn()?;
-            bind_code(conn.query(sql(OAuthSql::render(d).insert_code)), &record)?
-                .statement()
-                .await
-                .map(|_| ())
-                .map_err(|_| query_error())
+            let pg = self.pg_schema.get(&conn, d).await?;
+            bind_code(
+                conn.query(sql(OAuthSql::render_with(d, pg).insert_code)),
+                &record,
+            )?
+            .statement()
+            .await
+            .map(|_| ())
+            .map_err(|_| query_error())
         })
     }
 
@@ -1298,7 +1327,8 @@ impl OAuthGrantStore for SqlOAuthStore {
     ) -> BoxFuture<'a, SpJwtResult<OAuthConsentRecord>> {
         Box::pin(async move {
             let (conn, d) = self.conn()?;
-            let text = OAuthSql::render(d);
+            let pg = self.pg_schema.get(&conn, d).await?;
+            let text = OAuthSql::render_with(d, pg);
             // Read first, then update or insert: MySQL reports an update that changes nothing
             // as zero rows, so the row count cannot say which case this is. A concurrent
             // insert of the same subject loses to the unique index and is retried as an update.
@@ -1351,8 +1381,9 @@ impl OAuthGrantStore for SqlOAuthStore {
     ) -> BoxFuture<'a, SpJwtResult<Option<OAuthConsentRecord>>> {
         Box::pin(async move {
             let (conn, d) = self.conn()?;
+            let pg = self.pg_schema.get(&conn, d).await?;
             let row = conn
-                .query(sql(OAuthSql::render(d).select_consent))
+                .query(sql(OAuthSql::render_with(d, pg).select_consent))
                 .bind(client_id)
                 .bind(user_type)
                 .bind(user_id)
@@ -1373,8 +1404,9 @@ impl OAuthGrantStore for SqlOAuthStore {
     ) -> BoxFuture<'a, SpJwtResult<bool>> {
         Box::pin(async move {
             let (conn, d) = self.conn()?;
+            let pg = self.pg_schema.get(&conn, d).await?;
             let at = ts(now)?;
-            won(&conn, OAuthSql::render(d).revoke_consent, |q| {
+            won(&conn, OAuthSql::render_with(d, pg).revoke_consent, |q| {
                 q.bind(at)
                     .bind(at)
                     .bind(client_id)
@@ -1431,7 +1463,8 @@ impl OAuthGrantStore for SqlOAuthStore {
     ) -> BoxFuture<'a, SpJwtResult<bool>> {
         Box::pin(async move {
             let (conn, d) = self.conn()?;
-            let text = OAuthSql::render(d);
+            let pg = self.pg_schema.get(&conn, d).await?;
+            let text = OAuthSql::render_with(d, pg);
             let inserted = bind_device(conn.query(sql(text.insert_device.clone())), &record)?
                 .statement()
                 .await;
@@ -1518,7 +1551,8 @@ impl OAuthGrantStore for SqlOAuthStore {
                 return Ok(false);
             }
             let (conn, d) = self.conn()?;
-            let text = device_cas_sql(d, &after, before.last_polled_at.is_some());
+            let pg = self.pg_schema.get(&conn, d).await?;
+            let text = device_cas_sql_with(d, &after, before.last_polled_at.is_some(), pg);
             let mut q = conn.query(sql(text));
             if let Some(status) = after.status {
                 q = q.bind(status.as_str());

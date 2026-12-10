@@ -33,7 +33,7 @@ mod prune_devices;
 mod setup;
 pub mod validate;
 
-use validate::{BoundServices, ValidationContext, validation_report};
+use validate::{BoundServices, ValidationContext, validation_report_with_db};
 
 /// The application's root directory (`APP_BASE_PATH`, default `.`): the only place the file
 /// commands (`keys`, `install`, `setup`, `agent`, `boost`) write to.
@@ -73,12 +73,13 @@ impl Validate {
         env: Inject<AppEnv>,
         bound: Inject<BoundServices>,
     ) -> laravel::Result<u8> {
-        let report = validation_report(&ValidationContext {
+        let report = validation_report_with_db(&ValidationContext {
             cfg: &services.config,
             env: &env,
             store_kind: services.config.store,
             bound: &bound,
-        });
+        })
+        .await;
         print_report(console, &report, self.json);
         Ok(u8::from(!report.is_ok()))
     }

@@ -17,7 +17,8 @@ use uuid::Uuid;
 use super::{AccountTokenStore, EmailVerificationRecord, PasswordResetRecord};
 use crate::error::{BoxFuture, SpJwtError, SpJwtResult};
 use crate::store::sql::{
-    ATTEMPTS, Dialect, connect, get, opt_ts, read_ts, recover, required_ts, ts,
+    ATTEMPTS, Dialect, PgSchema, PgSchemaCache, connect, get, opt_ts, read_ts, recover,
+    required_ts, ts,
 };
 
 const EMAIL: &str = "sp_jwt_email_verification_tokens";
@@ -79,12 +80,12 @@ fn select(table: &str, columns: &[&str], filter: &str) -> String {
     format!("SELECT {} FROM {table} WHERE {filter}", columns.join(", "))
 }
 
-fn insert(d: Dialect, table: &str, columns: &[&str]) -> String {
+fn insert(d: Dialect, table: &str, columns: &[&str], pg: &PgSchema) -> String {
     let all: Vec<&str> = columns.iter().copied().chain(["updated_at"]).collect();
     format!(
         "INSERT INTO {table} ({}) VALUES ({})",
         all.join(", "),
-        d.list(all.len())
+        pg.list_cols(d, table, &all)
     )
 }
 
@@ -109,10 +110,14 @@ pub struct AccountSql {
 
 impl AccountSql {
     pub fn render(d: Dialect) -> Self {
+        Self::render_with(d, PgSchema::empty())
+    }
+
+    pub(crate) fn render_with(d: Dialect, pg: &PgSchema) -> Self {
         let ph = |n| d.ph(n);
         let exact = |n| d.exact(n);
         Self {
-            insert_email: insert(d, EMAIL, &EMAIL_COLUMNS),
+            insert_email: insert(d, EMAIL, &EMAIL_COLUMNS, pg),
             select_email: select(EMAIL, &EMAIL_COLUMNS, &format!("id = {}", ph(1))),
             consume_email: format!(
                 "UPDATE {EMAIL} SET verified_at = {}, updated_at = {} \
@@ -128,10 +133,10 @@ impl AccountSql {
                 ph(1),
                 ph(2),
                 exact(3),
-                exact(4)
+                pg.exact(d, EMAIL, "user_id", 4)
             ),
             delete_email: format!("DELETE FROM {EMAIL} WHERE id = {}", ph(1)),
-            insert_reset: insert(d, RESET, &RESET_COLUMNS),
+            insert_reset: insert(d, RESET, &RESET_COLUMNS, pg),
             select_reset: select(RESET, &RESET_COLUMNS, &format!("id = {}", ph(1))),
             reserve_reset: format!(
                 "UPDATE {RESET} SET attempts = attempts + 1, updated_at = {} \
@@ -158,7 +163,7 @@ impl AccountSql {
                 ph(1),
                 ph(2),
                 exact(3),
-                exact(4)
+                pg.exact(d, RESET, "user_id", 4)
             ),
             select_reset_subject: format!(
                 "SELECT user_type, user_id FROM {RESET} WHERE id = {}",
@@ -173,6 +178,7 @@ impl AccountSql {
 #[derive(Debug, Clone)]
 pub struct SqlAccountTokenStore {
     connection: Option<String>,
+    pg_schema: PgSchemaCache,
 }
 
 impl SqlAccountTokenStore {
@@ -180,6 +186,7 @@ impl SqlAccountTokenStore {
     pub fn new(connection: Option<&str>) -> Self {
         Self {
             connection: connection.map(str::to_owned),
+            pg_schema: PgSchemaCache::new(),
         }
     }
 
@@ -264,11 +271,15 @@ impl AccountTokenStore for SqlAccountTokenStore {
     fn insert_email<'a>(&'a self, r: EmailVerificationRecord) -> BoxFuture<'a, SpJwtResult<()>> {
         Box::pin(async move {
             let (conn, d) = connect(self.connection.as_deref())?;
-            bind_email(conn.query(sql(AccountSql::render(d).insert_email)), &r)?
-                .statement()
-                .await
-                .map(|_| ())
-                .map_err(|_| query_error())
+            let pg = self.pg_schema.get(&conn, d).await?;
+            bind_email(
+                conn.query(sql(AccountSql::render_with(d, pg).insert_email)),
+                &r,
+            )?
+            .statement()
+            .await
+            .map(|_| ())
+            .map_err(|_| query_error())
         })
     }
 
@@ -313,8 +324,9 @@ impl AccountTokenStore for SqlAccountTokenStore {
     ) -> BoxFuture<'a, SpJwtResult<u64>> {
         Box::pin(async move {
             let (conn, d) = connect(self.connection.as_deref())?;
+            let pg = self.pg_schema.get(&conn, d).await?;
             let at = ts(now)?;
-            conn.query(sql(AccountSql::render(d).revoke_email_subject))
+            conn.query(sql(AccountSql::render_with(d, pg).revoke_email_subject))
                 .bind(at)
                 .bind(at)
                 .bind(user_type)
@@ -340,7 +352,8 @@ impl AccountTokenStore for SqlAccountTokenStore {
     fn insert_reset<'a>(&'a self, r: PasswordResetRecord) -> BoxFuture<'a, SpJwtResult<()>> {
         Box::pin(async move {
             let (conn, d) = connect(self.connection.as_deref())?;
-            let text = AccountSql::render(d);
+            let pg = self.pg_schema.get(&conn, d).await?;
+            let text = AccountSql::render_with(d, pg);
             let at = ts(r.created_at)?;
             let (text, r) = (&text, &r);
             // The older rows die and the new row appears in one step: a failed insert (a
@@ -411,7 +424,8 @@ impl AccountTokenStore for SqlAccountTokenStore {
     fn consume_reset<'a>(&'a self, id: Uuid, now: i64) -> BoxFuture<'a, SpJwtResult<bool>> {
         Box::pin(async move {
             let (conn, d) = connect(self.connection.as_deref())?;
-            let text = AccountSql::render(d);
+            let pg = self.pg_schema.get(&conn, d).await?;
+            let text = AccountSql::render_with(d, pg);
             let at = ts(now)?;
             let text = &text;
             // The conditional UPDATE names the winner; the winner sweeps the subject's other
@@ -459,8 +473,9 @@ impl AccountTokenStore for SqlAccountTokenStore {
     ) -> BoxFuture<'a, SpJwtResult<u64>> {
         Box::pin(async move {
             let (conn, d) = connect(self.connection.as_deref())?;
+            let pg = self.pg_schema.get(&conn, d).await?;
             let at = ts(now)?;
-            conn.query(sql(AccountSql::render(d).mark_subject_reset_used))
+            conn.query(sql(AccountSql::render_with(d, pg).mark_subject_reset_used))
                 .bind(at)
                 .bind(at)
                 .bind(user_type)

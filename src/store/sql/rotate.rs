@@ -19,6 +19,7 @@ use laravel::db::AnyConnection;
 use uuid::Uuid;
 
 use super::dialect::Dialect;
+use super::pg_schema::PgSchema;
 use super::rows::{
     ACCESS, REFRESH, bind_access, bind_refresh, insert_access, insert_refresh, refresh_from_row,
     select_refresh, ts,
@@ -43,6 +44,10 @@ pub struct RotateSql {
 
 impl RotateSql {
     pub fn render(dialect: Dialect) -> Self {
+        Self::render_with(dialect, PgSchema::empty())
+    }
+
+    pub(crate) fn render_with(dialect: Dialect, pg: &PgSchema) -> Self {
         let ph = |n| dialect.ph(n);
         Self {
             lock: match dialect {
@@ -51,8 +56,8 @@ impl RotateSql {
                     Some(select_refresh(&format!("id = {}", ph(1)), true))
                 }
             },
-            insert_access: insert_access(dialect),
-            insert_refresh: insert_refresh(dialect),
+            insert_access: insert_access(dialect, pg),
+            insert_refresh: insert_refresh(dialect, pg),
             consume_old: format!(
                 "UPDATE {REFRESH} SET revoked_at = {}, replaced_by_id = {}, updated_at = {} \
                  WHERE id = {} AND revoked_at IS NULL",
@@ -106,11 +111,12 @@ pub(crate) fn recover(error: &laravel::Error) -> SpJwtError {
 pub(super) async fn rotate(
     conn: &AnyConnection,
     dialect: Dialect,
+    pg: &PgSchema,
     old_id: Uuid,
     now: i64,
     next: &IssuedRows,
 ) -> SpJwtResult<RotateOutcome> {
-    let sql = RotateSql::render(dialect);
+    let sql = RotateSql::render_with(dialect, pg);
     let at = ts(now)?;
     let sql = &sql;
     let result = conn

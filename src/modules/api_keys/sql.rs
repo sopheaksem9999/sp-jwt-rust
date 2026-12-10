@@ -19,8 +19,8 @@ use uuid::Uuid;
 use super::{ApiKeyInsertOutcome, ApiKeyRecord, ApiKeyRotateOutcome, ApiKeyStore};
 use crate::error::{BoxFuture, SpJwtError, SpJwtResult};
 use crate::store::sql::{
-    ATTEMPTS, Dialect, REVOKE_ATTEMPTS, connect, get, json_map, json_strings, opt_ts, read_ts,
-    recover, required_ts, ts,
+    ATTEMPTS, Dialect, PgSchema, PgSchemaCache, REVOKE_ATTEMPTS, connect, get, json_map,
+    json_strings, opt_ts, read_ts, recover, required_ts, ts,
 };
 
 const TABLE: &str = "sp_jwt_api_keys";
@@ -80,6 +80,10 @@ pub struct ApiKeySql {
 
 impl ApiKeySql {
     pub fn render(d: Dialect) -> Self {
+        Self::render_with(d, PgSchema::empty())
+    }
+
+    pub(crate) fn render_with(d: Dialect, pg: &PgSchema) -> Self {
         let ph = |n| d.ph(n);
         let exact = |n| d.exact(n);
         let all: Vec<&str> = COLUMNS.iter().copied().chain(["updated_at"]).collect();
@@ -102,7 +106,7 @@ impl ApiKeySql {
             insert: format!(
                 "INSERT INTO {TABLE} ({}) VALUES ({})",
                 all.join(", "),
-                d.list(all.len())
+                pg.list_cols(d, TABLE, &all)
             ),
             select_by_public_id: select(&format!("public_id = {}", exact(1))),
             select_by_id: select(&format!("id = {}", ph(1))),
@@ -115,7 +119,7 @@ impl ApiKeySql {
             revoke_owned: format!(
                 "{revoke} AND owner_type = {} AND owner_id = {}",
                 exact(4),
-                exact(5)
+                pg.exact(d, TABLE, "owner_id", 5)
             ),
             revoke,
             revoke_for_owner: format!(
@@ -124,20 +128,20 @@ impl ApiKeySql {
                 ph(1),
                 ph(2),
                 exact(3),
-                exact(4)
+                pg.exact(d, TABLE, "owner_id", 4)
             ),
             lock_owner: matches!(d, Dialect::Postgres | Dialect::Mysql).then(|| {
                 format!(
                     "SELECT id FROM {TABLE} WHERE owner_type = {} AND owner_id = {} \
                      AND revoked_at IS NULL FOR UPDATE",
                     exact(1),
-                    exact(2)
+                    pg.exact(d, TABLE, "owner_id", 2)
                 )
             }),
             rotate_revoke_owned: format!(
                 "{rotate} AND owner_type = {} AND owner_id = {}",
                 exact(5),
-                exact(6)
+                pg.exact(d, TABLE, "owner_id", 6)
             ),
             rotate_revoke: rotate,
             public_id_exists: format!("SELECT id FROM {TABLE} WHERE public_id = {}", exact(1)),
@@ -154,6 +158,7 @@ impl ApiKeySql {
 #[derive(Debug, Clone)]
 pub struct SqlApiKeyStore {
     connection: Option<String>,
+    pg_schema: PgSchemaCache,
     /// Renders statements for another dialect than the connection's (tests only).
     #[cfg(feature = "testing")]
     dialect: Option<Dialect>,
@@ -164,6 +169,7 @@ impl SqlApiKeyStore {
     pub fn new(connection: Option<&str>) -> Self {
         Self {
             connection: connection.map(str::to_owned),
+            pg_schema: PgSchemaCache::new(),
             #[cfg(feature = "testing")]
             dialect: None,
         }
@@ -253,7 +259,8 @@ impl ApiKeyStore for SqlApiKeyStore {
     fn insert<'a>(&'a self, r: ApiKeyRecord) -> BoxFuture<'a, SpJwtResult<ApiKeyInsertOutcome>> {
         Box::pin(async move {
             let (conn, d) = self.conn()?;
-            let text = ApiKeySql::render(d);
+            let pg = self.pg_schema.get(&conn, d).await?;
+            let text = ApiKeySql::render_with(d, pg);
             let inserted = bind_record(conn.query(sql(text.insert.clone())), &r)?
                 .statement()
                 .await;
@@ -330,7 +337,8 @@ impl ApiKeyStore for SqlApiKeyStore {
     ) -> BoxFuture<'a, SpJwtResult<bool>> {
         Box::pin(async move {
             let (conn, d) = self.conn()?;
-            let text = ApiKeySql::render(d);
+            let pg = self.pg_schema.get(&conn, d).await?;
+            let text = ApiKeySql::render_with(d, pg);
             let at = ts(now)?;
             let changed = match owner {
                 Some((owner_type, owner_id)) => {
@@ -365,7 +373,8 @@ impl ApiKeyStore for SqlApiKeyStore {
     ) -> BoxFuture<'a, SpJwtResult<u64>> {
         Box::pin(async move {
             let (conn, d) = self.conn()?;
-            let text = ApiKeySql::render(d);
+            let pg = self.pg_schema.get(&conn, d).await?;
+            let text = ApiKeySql::render_with(d, pg);
             let at = ts(now)?;
             let (lock, update) = (&text.lock_owner, &text.revoke_for_owner);
             conn.transaction_with_attempts(REVOKE_ATTEMPTS, async |tx| {
@@ -402,7 +411,8 @@ impl ApiKeyStore for SqlApiKeyStore {
     ) -> BoxFuture<'a, SpJwtResult<ApiKeyRotateOutcome>> {
         Box::pin(async move {
             let (conn, d) = self.conn()?;
-            let text = ApiKeySql::render(d);
+            let pg = self.pg_schema.get(&conn, d).await?;
+            let text = ApiKeySql::render_with(d, pg);
             let at = ts(now)?;
             let revoke = if owner.is_some() {
                 &text.rotate_revoke_owned

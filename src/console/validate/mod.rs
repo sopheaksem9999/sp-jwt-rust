@@ -118,3 +118,16 @@ pub fn validation_report(ctx: &ValidationContext) -> ValidationReport {
     }
     report
 }
+
+/// Like [`validation_report`], plus live PostgreSQL column-type checks when `store_kind` is
+/// `Database` and the default connection is PostgreSQL.
+pub(crate) async fn validation_report_with_db(ctx: &ValidationContext<'_>) -> ValidationReport {
+    let mut report = validation_report(ctx);
+    for issue in crate::store::sql::pg_schema::check_postgres_schema(ctx.store_kind).await {
+        match issue.severity {
+            Severity::Error => report.errors.push(issue),
+            Severity::Warning => report.warnings.push(issue),
+        }
+    }
+    report
+}

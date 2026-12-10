@@ -9,7 +9,7 @@ use laravel::foundation::ServiceProvider;
 
 use crate::clock::{Clock, SystemClock};
 use crate::config::{AppEnv, SpJwtConfig, StoreKind};
-use crate::console::validate::{BoundServices, ValidationContext, validation_report};
+use crate::console::validate::{BoundServices, ValidationContext, validation_report_with_db};
 use crate::contracts::{SubjectResolver, TokenContextValidator};
 use crate::error::{SpJwtError, SpJwtResult};
 use crate::events::{EventSink, LaravelEventSink};
@@ -1209,12 +1209,13 @@ impl ServiceProvider for SpJwtRustServiceProvider {
         let services = app.resolve::<SpJwtServices>().await?;
         let env = app.resolve::<AppEnv>().await?;
         let bound = app.resolve::<BoundServices>().await?;
-        let report = validation_report(&ValidationContext {
+        let report = validation_report_with_db(&ValidationContext {
             cfg: &services.config,
             env: &env,
             store_kind: services.config.store,
             bound: &bound,
-        });
+        })
+        .await;
         if report.errors.is_empty() {
             return Ok(());
         }

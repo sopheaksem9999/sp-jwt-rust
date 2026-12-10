@@ -15,7 +15,8 @@ use uuid::Uuid;
 use super::{DeviceRecord, DeviceStore};
 use crate::error::{BoxFuture, SpJwtError, SpJwtResult};
 use crate::store::sql::{
-    ATTEMPTS, Dialect, connect, get, json_map, opt_ts, read_ts, recover, required_ts, ts,
+    ATTEMPTS, Dialect, PgSchema, PgSchemaCache, connect, get, json_map, opt_ts, read_ts, recover,
+    required_ts, ts,
 };
 
 const DEVICES: &str = "sp_jwt_devices";
@@ -79,6 +80,10 @@ pub struct DeviceSqlText {
 
 impl DeviceSqlText {
     pub fn render(d: Dialect) -> Self {
+        Self::render_with(d, PgSchema::empty())
+    }
+
+    pub(crate) fn render_with(d: Dialect, pg: &PgSchema) -> Self {
         let ph = |n| d.ph(n);
         let exact = |n| d.exact(n);
         let all: Vec<&str> = COLUMNS.iter().copied().chain(["updated_at"]).collect();
@@ -95,11 +100,21 @@ impl DeviceSqlText {
             ph(2),
             ph(3)
         );
+        let link_cols = [
+            "id",
+            "device_id",
+            "user_type",
+            "user_id",
+            "last_authenticated_at",
+            "revoked_at",
+            "created_at",
+            "updated_at",
+        ];
         Self {
             insert: format!(
                 "INSERT INTO {DEVICES} ({}) VALUES ({})",
                 all.join(", "),
-                d.list(all.len())
+                pg.list_cols(d, DEVICES, &all)
             ),
             select_by_id: select(&format!("id = {}", ph(1))),
             select_by_public_id: select(&format!("public_id = {}", ph(1))),
@@ -134,17 +149,17 @@ impl DeviceSqlText {
                 ph(2),
                 ph(3),
                 exact(4),
-                exact(5)
+                pg.exact(d, LINKS, "user_id", 5)
             ),
             link_insert: format!(
                 "INSERT INTO {LINKS} (id, device_id, user_type, user_id, last_authenticated_at, \
                  revoked_at, created_at, updated_at) VALUES ({})",
-                d.list(8)
+                pg.list_cols(d, LINKS, &link_cols)
             ),
             revoke_user_links: format!(
                 "{revoke_links} AND user_type = {} AND user_id = {}",
                 exact(4),
-                exact(5)
+                pg.exact(d, LINKS, "user_id", 5)
             ),
             revoke_links,
             for_user: format!(
@@ -155,7 +170,7 @@ impl DeviceSqlText {
                  d.last_seen_at DESC, d.created_at DESC, d.id LIMIT {}",
                 cols.join(", "),
                 exact(1),
-                exact(2),
+                pg.exact(d, LINKS, "user_id", 2),
                 ph(3)
             ),
             prune: format!(
@@ -185,6 +200,7 @@ impl DeviceSqlText {
 #[derive(Debug, Clone)]
 pub struct SqlDeviceStore {
     connection: Option<String>,
+    pg_schema: PgSchemaCache,
     #[cfg(feature = "testing")]
     dialect: Option<Dialect>,
 }
@@ -194,6 +210,7 @@ impl SqlDeviceStore {
     pub fn new(connection: Option<&str>) -> Self {
         Self {
             connection: connection.map(str::to_owned),
+            pg_schema: PgSchemaCache::new(),
             #[cfg(feature = "testing")]
             dialect: None,
         }
@@ -266,11 +283,16 @@ impl DeviceStore for SqlDeviceStore {
         Box::pin(async move {
             let id = uuid_of(&r.id).ok_or_else(|| SpJwtError::Store("invalid device id".into()))?;
             let (conn, d) = self.conn()?;
-            bind_record(conn.query(sql(DeviceSqlText::render(d).insert)), id, &r)?
-                .statement()
-                .await
-                .map(|_| ())
-                .map_err(|_| SpJwtError::Store("device store insert failed".into()))
+            let pg = self.pg_schema.get(&conn, d).await?;
+            bind_record(
+                conn.query(sql(DeviceSqlText::render_with(d, pg).insert)),
+                id,
+                &r,
+            )?
+            .statement()
+            .await
+            .map(|_| ())
+            .map_err(|_| SpJwtError::Store("device store insert failed".into()))
         })
     }
 
@@ -373,7 +395,8 @@ impl DeviceStore for SqlDeviceStore {
         Box::pin(async move {
             let device = uuid_of(device_id).ok_or(SpJwtError::Unauthenticated)?;
             let (conn, d) = self.conn()?;
-            let text = DeviceSqlText::render(d);
+            let pg = self.pg_schema.get(&conn, d).await?;
+            let text = DeviceSqlText::render_with(d, pg);
             let at = ts(now)?;
             let text = &text;
             conn.transaction_with_attempts(ATTEMPTS, async |tx| {
@@ -428,7 +451,8 @@ impl DeviceStore for SqlDeviceStore {
                 return Ok(0);
             };
             let (conn, d) = self.conn()?;
-            let text = DeviceSqlText::render(d);
+            let pg = self.pg_schema.get(&conn, d).await?;
+            let text = DeviceSqlText::render_with(d, pg);
             let at = ts(now)?;
             match user {
                 Some((user_type, user_id)) => {
@@ -461,8 +485,9 @@ impl DeviceStore for SqlDeviceStore {
     ) -> BoxFuture<'a, SpJwtResult<Vec<DeviceRecord>>> {
         Box::pin(async move {
             let (conn, d) = self.conn()?;
+            let pg = self.pg_schema.get(&conn, d).await?;
             let rows = conn
-                .query(sql(DeviceSqlText::render(d).for_user))
+                .query(sql(DeviceSqlText::render_with(d, pg).for_user))
                 .bind(user_type)
                 .bind(user_id)
                 .bind(i64::try_from(LIST_CAP).unwrap_or(500))

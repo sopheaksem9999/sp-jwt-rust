@@ -9,6 +9,7 @@ use serde_json::{Map, Value as Json};
 use uuid::Uuid;
 
 use super::dialect::Dialect;
+use super::pg_schema::PgSchema;
 use crate::error::{SpJwtError, SpJwtResult};
 use crate::store::{AccessTokenRecord, RefreshTokenRecord};
 
@@ -72,7 +73,7 @@ pub(super) fn select_refresh(filter: &str, lock: bool) -> String {
 }
 
 /// `INSERT` of an access row: the columns plus `updated_at`.
-pub(super) fn insert_access(d: Dialect) -> String {
+pub(super) fn insert_access(d: Dialect, pg: &PgSchema) -> String {
     let columns: Vec<&str> = ACCESS_COLUMNS
         .iter()
         .copied()
@@ -81,11 +82,11 @@ pub(super) fn insert_access(d: Dialect) -> String {
     format!(
         "INSERT INTO {ACCESS} ({}) VALUES ({})",
         columns.join(", "),
-        d.list(columns.len())
+        pg.list_cols(d, ACCESS, &columns)
     )
 }
 
-pub(super) fn insert_refresh(d: Dialect) -> String {
+pub(super) fn insert_refresh(d: Dialect, pg: &PgSchema) -> String {
     let columns: Vec<&str> = REFRESH_COLUMNS
         .iter()
         .copied()
@@ -94,7 +95,7 @@ pub(super) fn insert_refresh(d: Dialect) -> String {
     format!(
         "INSERT INTO {REFRESH} ({}) VALUES ({})",
         columns.join(", "),
-        d.list(columns.len())
+        pg.list_cols(d, REFRESH, &columns)
     )
 }
 

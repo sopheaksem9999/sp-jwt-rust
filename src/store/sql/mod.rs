@@ -7,12 +7,14 @@
 
 mod device;
 mod dialect;
+pub(crate) mod pg_schema;
 mod prune;
 mod rotate;
 mod rows;
 #[cfg(feature = "sessions")]
 mod sessions;
 
+pub(crate) use self::pg_schema::{PgSchema, PgSchemaCache};
 pub(crate) use self::rows::ts;
 #[cfg(any(
     feature = "mfa",
@@ -66,6 +68,7 @@ pub(crate) const REVOKE_ATTEMPTS: u32 = 10;
 #[derive(Debug, Clone)]
 pub struct SqlTokenStore {
     connection: Option<String>,
+    pg_schema: PgSchemaCache,
     /// Renders statements for another dialect than the connection's (tests only).
     #[cfg(feature = "testing")]
     dialect: Option<Dialect>,
@@ -84,6 +87,10 @@ pub struct RevokeLocks {
 
 impl RevokeLocks {
     pub fn render(d: Dialect, except_session: bool) -> Self {
+        Self::render_with(d, except_session, PgSchema::empty())
+    }
+
+    pub(crate) fn render_with(d: Dialect, except_session: bool, pg: &PgSchema) -> Self {
         let lock = matches!(d, Dialect::Postgres | Dialect::Mysql);
         Self {
             session: lock.then(|| {
@@ -102,7 +109,7 @@ impl RevokeLocks {
                     "SELECT id FROM {REFRESH} WHERE user_type = {} AND user_id = {} \
                      AND revoked_at IS NULL{except} FOR UPDATE",
                     d.ph(1),
-                    d.ph(2)
+                    pg.ph(d, REFRESH, "user_id", 2)
                 )
             }),
         }
@@ -115,6 +122,7 @@ impl SqlTokenStore {
     pub fn new(connection: Option<&str>) -> Self {
         Self {
             connection: connection.map(str::to_owned),
+            pg_schema: PgSchemaCache::new(),
             #[cfg(feature = "testing")]
             dialect: None,
         }
@@ -203,7 +211,8 @@ impl TokenStore for SqlTokenStore {
                 return Err(SpJwtError::Store("inconsistent token rows".into()));
             }
             let (conn, d) = self.conn()?;
-            let (insert_a, insert_r) = (insert_access(d), insert_refresh(d));
+            let pg = self.pg_schema.get(&conn, d).await?;
+            let (insert_a, insert_r) = (insert_access(d, pg), insert_refresh(d, pg));
             let rows = &rows;
             conn.transaction_with_attempts(ATTEMPTS, async |tx| {
                 bind_access(tx.query(sql(insert_a.clone())), &rows.access)?
@@ -259,7 +268,8 @@ impl TokenStore for SqlTokenStore {
     ) -> BoxFuture<'a, SpJwtResult<RotateOutcome>> {
         Box::pin(async move {
             let (conn, d) = self.conn()?;
-            rotate::rotate(&conn, d, old_id, now, &next).await
+            let pg = self.pg_schema.get(&conn, d).await?;
+            rotate::rotate(&conn, d, pg, old_id, now, &next).await
         })
     }
 
@@ -332,6 +342,7 @@ impl TokenStore for SqlTokenStore {
     ) -> BoxFuture<'a, SpJwtResult<u64>> {
         Box::pin(async move {
             let (conn, d) = self.conn()?;
+            let pg = self.pg_schema.get(&conn, d).await?;
             let at = ts(now)?;
             let statements = [ACCESS, REFRESH].map(|table| {
                 let except = if except_session.is_some() {
@@ -345,11 +356,11 @@ impl TokenStore for SqlTokenStore {
                     d.ph(1),
                     d.ph(2),
                     d.ph(3),
-                    d.ph(4)
+                    pg.ph(d, table, "user_id", 4)
                 )
             });
             let statements = &statements;
-            let lock = RevokeLocks::render(d, except_session.is_some()).subject;
+            let lock = RevokeLocks::render_with(d, except_session.is_some(), pg).subject;
             let lock = &lock;
             conn.transaction_with_attempts(REVOKE_ATTEMPTS, async |tx| {
                 if let Some(lock) = lock {

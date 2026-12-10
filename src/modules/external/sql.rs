@@ -25,7 +25,8 @@ use super::identity::{valid_provider, valid_provider_user_id};
 use super::{ExternalIdentityRecord, ExternalIdentityStore, LinkMode, UpsertOutcome};
 use crate::error::{BoxFuture, SpJwtError, SpJwtResult};
 use crate::store::sql::{
-    ATTEMPTS, Dialect, connect, get, json_map, opt_ts, read_ts, required_ts, ts,
+    ATTEMPTS, Dialect, PgSchema, PgSchemaCache, connect, get, json_map, opt_ts, read_ts,
+    required_ts, ts,
 };
 
 const TABLE: &str = "sp_jwt_external_identities";
@@ -46,10 +47,6 @@ const COLUMNS: [&str; 13] = [
     "created_at",
 ];
 
-/// The mutable columns of an update, in bind order.
-const PROFILE_SET: &str = "email = {}, email_verified = {}, name = {}, avatar = {}, \
-                           raw_profile = {}, provider_tokens = {}, last_resolved_at = {}, updated_at = {}";
-
 fn query_error() -> SpJwtError {
     SpJwtError::Store("external identity store query failed".into())
 }
@@ -65,19 +62,19 @@ fn sql(text: String) -> AssertSqlSafe<String> {
     AssertSqlSafe(text)
 }
 
-/// Substitutes the placeholders of `template` (`{}`) with `first`, `first + 1`, ...
-fn numbered(d: Dialect, template: &str, first: usize) -> String {
-    let mut out = String::new();
-    let mut n = first;
-    let mut rest = template;
-    while let Some(at) = rest.find("{}") {
-        out.push_str(&rest[..at]);
-        out.push_str(&d.ph(n));
-        n += 1;
-        rest = &rest[at + 2..];
-    }
-    out.push_str(rest);
-    out
+fn profile_set(d: Dialect, pg: &PgSchema) -> String {
+    format!(
+        "email = {}, email_verified = {}, name = {}, avatar = {}, \
+         raw_profile = {}, provider_tokens = {}, last_resolved_at = {}, updated_at = {}",
+        d.ph(1),
+        d.ph(2),
+        d.ph(3),
+        d.ph(4),
+        pg.ph(d, TABLE, "raw_profile", 5),
+        pg.ph(d, TABLE, "provider_tokens", 6),
+        d.ph(7),
+        d.ph(8),
+    )
 }
 
 /// The statements of the store rendered for one dialect (tests, diagnostics).
@@ -99,7 +96,10 @@ pub struct ExternalIdentitySqlText {
 
 impl ExternalIdentitySqlText {
     pub fn render(d: Dialect) -> Self {
-        let ph = |n| d.ph(n);
+        Self::render_with(d, PgSchema::empty())
+    }
+
+    pub(crate) fn render_with(d: Dialect, pg: &PgSchema) -> Self {
         let all: Vec<&str> = COLUMNS.iter().copied().chain(["updated_at"]).collect();
         let on_conflict = match d {
             Dialect::Mysql => " ON DUPLICATE KEY UPDATE id = id",
@@ -107,12 +107,12 @@ impl ExternalIdentitySqlText {
                 " ON CONFLICT (provider, provider_user_id) DO NOTHING"
             }
         };
-        let profile = numbered(d, PROFILE_SET, 1);
+        let profile = profile_set(d, pg);
         Self {
             insert: format!(
                 "INSERT INTO {TABLE} ({}) VALUES ({}){on_conflict}",
                 all.join(", "),
-                d.list(all.len())
+                pg.list_cols(d, TABLE, &all)
             ),
             update_keep: format!(
                 "UPDATE {TABLE} SET {profile} WHERE provider = {} AND provider_user_id = {}",
@@ -123,12 +123,12 @@ impl ExternalIdentitySqlText {
                 "UPDATE {TABLE} SET {profile}, user_type = {}, user_id = {} \
                  WHERE provider = {} AND provider_user_id = {} \
                  AND (user_id IS NULL OR (user_type = {} AND user_id = {}))",
-                ph(9),
-                ph(10),
+                d.ph(9),
+                pg.ph(d, TABLE, "user_id", 10),
                 d.exact(11),
                 d.exact(12),
                 d.exact(13),
-                d.exact(14)
+                pg.exact(d, TABLE, "user_id", 14)
             ),
             select: format!(
                 "SELECT {} FROM {TABLE} WHERE provider = {} AND provider_user_id = {}",
@@ -157,6 +157,7 @@ impl ExternalIdentitySqlText {
 #[derive(Debug, Clone)]
 pub struct SqlExternalIdentityStore {
     connection: Option<String>,
+    pg_schema: PgSchemaCache,
     #[cfg(feature = "testing")]
     dialect: Option<Dialect>,
 }
@@ -166,6 +167,7 @@ impl SqlExternalIdentityStore {
     pub fn new(connection: Option<&str>) -> Self {
         Self {
             connection: connection.map(str::to_owned),
+            pg_schema: PgSchemaCache::new(),
             #[cfg(feature = "testing")]
             dialect: None,
         }
@@ -263,7 +265,8 @@ impl ExternalIdentityStore for SqlExternalIdentityStore {
         Box::pin(async move {
             row.validate_for_storage(&link)?;
             let (conn, d) = self.conn()?;
-            let text = ExternalIdentitySqlText::render(d);
+            let pg = self.pg_schema.get(&conn, d).await?;
+            let text = ExternalIdentitySqlText::render_with(d, pg);
             let updated_at = row.last_resolved_at.unwrap_or(row.created_at);
             let (row, link, text) = (&row, &link, &text);
             let outcome = conn
@@ -367,7 +370,8 @@ impl ExternalIdentityStore for SqlExternalIdentityStore {
                 return Ok(false);
             }
             let (conn, d) = self.conn()?;
-            let text = ExternalIdentitySqlText::render(d);
+            let pg = self.pg_schema.get(&conn, d).await?;
+            let text = ExternalIdentitySqlText::render_with(d, pg);
             let changed = conn
                 .query(sql(text.unlink))
                 .bind(provider)

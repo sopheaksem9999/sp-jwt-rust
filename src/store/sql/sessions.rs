@@ -17,6 +17,7 @@ use laravel::db::AnyRow;
 use uuid::Uuid;
 
 use super::dialect::Dialect;
+use super::pg_schema::PgSchema;
 use super::rows::{ACCESS, REFRESH, get, read_ts, required_ts, ts};
 use super::{REVOKE_ATTEMPTS, SqlTokenStore, query_error, rotate, sql};
 use crate::error::{BoxFuture, SpJwtResult};
@@ -52,19 +53,23 @@ pub struct SessionSql {
     pub login_history: String,
 }
 
-fn sessions_of_device(d: Dialect, from: usize) -> String {
+fn sessions_of_device(d: Dialect, from: usize, pg: &PgSchema) -> String {
     // The derived table keeps MySQL from rejecting a subquery on the table being updated.
     format!(
         "SELECT session_id FROM (SELECT DISTINCT session_id FROM {ACCESS} \
          WHERE user_type = {} AND user_id = {} AND device_id = {}) d",
         d.ph(from),
-        d.ph(from + 1),
+        pg.ph(d, ACCESS, "user_id", from + 1),
         d.ph(from + 2)
     )
 }
 
 impl SessionSql {
     pub fn render(d: Dialect, except_session: bool) -> Self {
+        Self::render_with(d, except_session, PgSchema::empty())
+    }
+
+    pub(crate) fn render_with(d: Dialect, except_session: bool, pg: &PgSchema) -> Self {
         let ph = |n| d.ph(n);
         let lock = matches!(d, Dialect::Postgres | Dialect::Mysql);
         let live_session = |table: &str| {
@@ -88,8 +93,8 @@ impl SessionSql {
                 ph(1),
                 ph(2),
                 ph(3),
-                ph(4),
-                sessions_of_device(d, 5),
+                pg.ph(d, table, "user_id", 4),
+                sessions_of_device(d, 5, pg),
                 except_at(8)
             )
         };
@@ -101,7 +106,7 @@ impl SessionSql {
                 ph(2),
                 ph(3),
                 ph(4),
-                ph(5)
+                pg.ph(d, table, "user_id", 5)
             )
         };
         Self {
@@ -122,7 +127,7 @@ impl SessionSql {
                  a.last_used_at DESC, a.created_at DESC, a.session_id \
                  LIMIT {}",
                 ph(1),
-                ph(2),
+                pg.ph(d, REFRESH, "user_id", 2),
                 ph(3),
                 ph(4),
                 ph(5)
@@ -133,7 +138,7 @@ impl SessionSql {
                      AND user_id = {} AND revoked_at IS NULL FOR UPDATE",
                     ph(1),
                     ph(2),
-                    ph(3)
+                    pg.ph(d, REFRESH, "user_id", 3)
                 )
             }),
             owned_access: owned_update(ACCESS),
@@ -143,8 +148,8 @@ impl SessionSql {
                     "SELECT id FROM {REFRESH} WHERE user_type = {} AND user_id = {} \
                      AND revoked_at IS NULL AND session_id IN ({}){} FOR UPDATE",
                     ph(1),
-                    ph(2),
-                    sessions_of_device(d, 3),
+                    pg.ph(d, REFRESH, "user_id", 2),
+                    sessions_of_device(d, 3, pg),
                     except_at(6)
                 )
             }),
@@ -155,7 +160,7 @@ impl SessionSql {
                  WHERE a.user_type = {} AND a.user_id = {} AND a.device_id = {}{} \
                  AND ({} OR {}) ORDER BY a.session_id",
                 ph(1),
-                ph(2),
+                pg.ph(d, ACCESS, "user_id", 2),
                 ph(3),
                 if except_session {
                     format!(" AND a.session_id <> {}", ph(4))
@@ -171,13 +176,13 @@ impl SessionSql {
                 "SELECT 1 AS present FROM {ACCESS} \
                  WHERE user_type = {} AND user_id = {} AND device_id = {} LIMIT 1",
                 ph(1),
-                ph(2),
+                pg.ph(d, ACCESS, "user_id", 2),
                 ph(3)
             ),
             login_history: format!(
                 "SELECT 1 AS present FROM {ACCESS} WHERE user_type = {} AND user_id = {} LIMIT 1",
                 ph(1),
-                ph(2)
+                pg.ph(d, ACCESS, "user_id", 2)
             ),
         }
     }
@@ -185,6 +190,10 @@ impl SessionSql {
     /// `SELECT 1 ... WHERE user_type = ? AND user_id = ? AND ip_address <cmp> AND user_agent
     /// <cmp>`: a value that is `None` compares with `IS NULL` and binds nothing.
     pub fn ip_ua(d: Dialect, has_ip: bool, has_ua: bool) -> String {
+        Self::ip_ua_with(d, has_ip, has_ua, PgSchema::empty())
+    }
+
+    pub(crate) fn ip_ua_with(d: Dialect, has_ip: bool, has_ua: bool, pg: &PgSchema) -> String {
         let mut n = 2;
         let mut part = |column: &str, bound: bool| {
             if bound {
@@ -200,7 +209,7 @@ impl SessionSql {
             "SELECT 1 AS present FROM {ACCESS} WHERE user_type = {} AND user_id = {} \
              AND {ip} AND {ua} LIMIT 1",
             d.ph(1),
-            d.ph(2)
+            pg.ph(d, ACCESS, "user_id", 2)
         )
     }
 }
@@ -227,10 +236,11 @@ impl SessionStore for SqlTokenStore {
     ) -> BoxFuture<'a, SpJwtResult<Vec<SessionRow>>> {
         Box::pin(async move {
             let (conn, d) = self.conn()?;
+            let pg = self.pg_schema.get(&conn, d).await?;
             let at = ts(now)?;
             let limit = i64::try_from(limit).unwrap_or(i64::MAX);
             let rows = conn
-                .query(sql(SessionSql::render(d, false).list))
+                .query(sql(SessionSql::render_with(d, false, pg).list))
                 .bind(subject_type)
                 .bind(subject_id)
                 .bind(at)
@@ -252,8 +262,9 @@ impl SessionStore for SqlTokenStore {
     ) -> BoxFuture<'a, SpJwtResult<u64>> {
         Box::pin(async move {
             let (conn, d) = self.conn()?;
+            let pg = self.pg_schema.get(&conn, d).await?;
             let at = ts(now)?;
-            let stmts = SessionSql::render(d, false);
+            let stmts = SessionSql::render_with(d, false, pg);
             let stmts = &stmts;
             conn.transaction_with_attempts(REVOKE_ATTEMPTS, async |tx| {
                 if let Some(lock) = &stmts.owned_lock {
@@ -293,8 +304,9 @@ impl SessionStore for SqlTokenStore {
     ) -> BoxFuture<'a, SpJwtResult<Vec<Uuid>>> {
         Box::pin(async move {
             let (conn, d) = self.conn()?;
+            let pg = self.pg_schema.get(&conn, d).await?;
             let at = ts(now)?;
-            let stmts = SessionSql::render(d, except_session.is_some());
+            let stmts = SessionSql::render_with(d, except_session.is_some(), pg);
             let stmts = &stmts;
             conn.transaction_with_attempts(REVOKE_ATTEMPTS, async |tx| {
                 if let Some(lock) = &stmts.device_lock {
@@ -356,8 +368,9 @@ impl SessionStore for SqlTokenStore {
     ) -> BoxFuture<'a, SpJwtResult<bool>> {
         Box::pin(async move {
             let (conn, d) = self.conn()?;
+            let pg = self.pg_schema.get(&conn, d).await?;
             let row = conn
-                .query(sql(SessionSql::render(d, false).device_known))
+                .query(sql(SessionSql::render_with(d, false, pg).device_known))
                 .bind(subject_type)
                 .bind(subject_id)
                 .bind(device_id)
@@ -375,8 +388,9 @@ impl SessionStore for SqlTokenStore {
     ) -> BoxFuture<'a, SpJwtResult<bool>> {
         Box::pin(async move {
             let (conn, d) = self.conn()?;
+            let pg = self.pg_schema.get(&conn, d).await?;
             let row = conn
-                .query(sql(SessionSql::render(d, false).login_history))
+                .query(sql(SessionSql::render_with(d, false, pg).login_history))
                 .bind(subject_type)
                 .bind(subject_id)
                 .select_one()
@@ -395,11 +409,13 @@ impl SessionStore for SqlTokenStore {
     ) -> BoxFuture<'a, SpJwtResult<bool>> {
         Box::pin(async move {
             let (conn, d) = self.conn()?;
+            let pg = self.pg_schema.get(&conn, d).await?;
             let mut query = conn
-                .query(sql(SessionSql::ip_ua(
+                .query(sql(SessionSql::ip_ua_with(
                     d,
                     ip.is_some(),
                     user_agent.is_some(),
+                    pg,
                 )))
                 .bind(subject_type)
                 .bind(subject_id);

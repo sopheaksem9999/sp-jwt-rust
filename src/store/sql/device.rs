@@ -13,6 +13,7 @@
 use uuid::Uuid;
 
 use super::dialect::Dialect;
+use super::pg_schema::PgSchema;
 use super::rows::{ACCESS, REFRESH, get, ts};
 use super::{REVOKE_ATTEMPTS, SqlTokenStore, rotate, sql};
 use crate::error::SpJwtResult;
@@ -35,18 +36,29 @@ pub struct DeviceSql {
     pub refresh: String,
 }
 
-fn device_sessions(d: Dialect, from: usize) -> String {
+fn device_sessions(d: Dialect, from: usize, pg: &PgSchema, match_subject: bool) -> String {
     // The derived table keeps MySQL from rejecting a subquery on the table being updated.
-    format!(
-        "SELECT DISTINCT session_id FROM {ACCESS} WHERE device_id = {} OR (user_type = {} AND user_id = {})",
-        d.exact(from),
-        d.exact(from + 1),
-        d.exact(from + 2)
-    )
+    if match_subject {
+        format!(
+            "SELECT DISTINCT session_id FROM {ACCESS} WHERE device_id = {} OR (user_type = {} AND user_id = {})",
+            d.exact(from),
+            d.exact(from + 1),
+            pg.exact(d, ACCESS, "user_id", from + 2)
+        )
+    } else {
+        format!(
+            "SELECT DISTINCT session_id FROM {ACCESS} WHERE device_id = {}",
+            d.exact(from),
+        )
+    }
 }
 
 impl DeviceSql {
     pub fn render(d: Dialect) -> Self {
+        Self::render_with(d, PgSchema::empty(), true)
+    }
+
+    pub(crate) fn render_with(d: Dialect, pg: &PgSchema, match_subject: bool) -> Self {
         let lock = matches!(d, Dialect::Postgres | Dialect::Mysql);
         let update = |table: &str| {
             format!(
@@ -54,7 +66,7 @@ impl DeviceSql {
                  AND session_id IN (SELECT session_id FROM ({}) d)",
                 d.ph(1),
                 d.ph(2),
-                device_sessions(d, 3)
+                device_sessions(d, 3, pg, match_subject)
             )
         };
         let live_in = |table: &str| {
@@ -67,14 +79,14 @@ impl DeviceSql {
                 format!(
                     "SELECT id FROM {REFRESH} WHERE revoked_at IS NULL \
                      AND session_id IN (SELECT session_id FROM ({}) d) FOR UPDATE",
-                    device_sessions(d, 1)
+                    device_sessions(d, 1, pg, match_subject)
                 )
             }),
             write_lock: (!lock)
                 .then(|| format!("UPDATE {ACCESS} SET updated_at = updated_at WHERE 1 = 0")),
             live: format!(
                 "SELECT DISTINCT s.session_id FROM ({}) s WHERE {} OR {} ORDER BY s.session_id",
-                device_sessions(d, 1),
+                device_sessions(d, 1, pg, match_subject),
                 live_in(ACCESS),
                 live_in(REFRESH)
             ),
@@ -93,11 +105,15 @@ pub struct DeleteSql {
 
 impl DeleteSql {
     pub fn render(d: Dialect, count: usize) -> Self {
-        let ids = (0..count)
-            .map(|n| d.exact(n + 2))
-            .collect::<Vec<_>>()
-            .join(", ");
+        Self::render_with(d, count, PgSchema::empty())
+    }
+
+    pub(crate) fn render_with(d: Dialect, count: usize, pg: &PgSchema) -> Self {
         let delete = |table: &str| {
+            let ids = (0..count)
+                .map(|n| pg.exact(d, table, "user_id", n + 2))
+                .collect::<Vec<_>>()
+                .join(", ");
             format!(
                 "DELETE FROM {table} WHERE user_type = {} AND user_id IN ({ids})",
                 d.exact(1)
@@ -117,41 +133,41 @@ impl SqlTokenStore {
         now: i64,
     ) -> SpJwtResult<Vec<Uuid>> {
         let (conn, d) = self.conn()?;
+        let pg = self.pg_schema.get(&conn, d).await?;
+        let match_subject = !pg.is_uuid(ACCESS, "user_id") || Uuid::parse_str(device_id).is_ok();
         let at = ts(now)?;
-        let stmts = DeviceSql::render(d);
+        let stmts = DeviceSql::render_with(d, pg, match_subject);
         let stmts = &stmts;
         conn.transaction_with_attempts(REVOKE_ATTEMPTS, async |tx| {
             if let Some(lock) = &stmts.lock {
-                tx.query(sql(lock.clone()))
-                    .bind(device_id)
-                    .bind("device")
-                    .bind(device_id)
-                    .select()
-                    .await?;
+                let mut q = tx.query(sql(lock.clone())).bind(device_id);
+                if match_subject {
+                    q = q.bind("device").bind(device_id);
+                }
+                q.select().await?;
             }
             if let Some(lock) = &stmts.write_lock {
                 tx.query(sql(lock.clone())).update().await?;
             }
-            let live = tx
-                .query(sql(stmts.live.clone()))
-                .bind(device_id)
-                .bind("device")
-                .bind(device_id)
-                .select()
-                .await?;
+            let mut live_q = tx.query(sql(stmts.live.clone())).bind(device_id);
+            if match_subject {
+                live_q = live_q.bind("device").bind(device_id);
+            }
+            let live = live_q.select().await?;
             let mut revoked = Vec::with_capacity(live.len());
             for row in &live {
                 revoked.push(get::<Uuid>(row, "session_id")?);
             }
             for statement in [&stmts.access, &stmts.refresh] {
-                tx.query(sql(statement.clone()))
+                let mut q = tx
+                    .query(sql(statement.clone()))
                     .bind(at)
                     .bind(at)
-                    .bind(device_id)
-                    .bind("device")
-                    .bind(device_id)
-                    .update()
-                    .await?;
+                    .bind(device_id);
+                if match_subject {
+                    q = q.bind("device").bind(device_id);
+                }
+                q.update().await?;
             }
             Ok(revoked)
         })
@@ -164,13 +180,26 @@ impl SqlTokenStore {
         user_type: &str,
         user_ids: &[String],
     ) -> SpJwtResult<u64> {
-        if user_ids.is_empty() {
+        let (conn, d) = self.conn()?;
+        let pg = self.pg_schema.get(&conn, d).await?;
+        let filtered: Vec<String>;
+        let ids_slice: &[String] =
+            if pg.is_uuid(ACCESS, "user_id") || pg.is_uuid(REFRESH, "user_id") {
+                filtered = user_ids
+                    .iter()
+                    .filter(|id| Uuid::parse_str(id).is_ok())
+                    .cloned()
+                    .collect();
+                &filtered
+            } else {
+                user_ids
+            };
+        if ids_slice.is_empty() {
             return Ok(0);
         }
-        let (conn, d) = self.conn()?;
-        let chunks: Vec<(DeleteSql, &[String])> = user_ids
+        let chunks: Vec<(DeleteSql, &[String])> = ids_slice
             .chunks(DELETE_CHUNK)
-            .map(|chunk| (DeleteSql::render(d, chunk.len()), chunk))
+            .map(|chunk| (DeleteSql::render_with(d, chunk.len(), pg), chunk))
             .collect();
         let chunks = &chunks;
         conn.transaction_with_attempts(super::ATTEMPTS, async |tx| {
