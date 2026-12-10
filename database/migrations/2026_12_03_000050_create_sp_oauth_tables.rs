@@ -20,8 +20,7 @@ fn binary(tx: &AnyTransaction<'_>) -> Option<&'static str> {
 pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
     let bin = binary(tx);
     if !tx.schema().has_table("sp_oauth_clients").await? {
-        if !tx.schema().has_table("sp_oauth_clients").await? {
-            tx.schema()
+        tx.schema()
                 .create("sp_oauth_clients", |table| {
                     table.uuid("id").primary();
                     table.string("owner_type").nullable();
@@ -50,12 +49,10 @@ pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
                         .name("sp_oauth_clients_owner_index");
                 })
                 .await?;
-        }
     }
 
     if !tx.schema().has_table("sp_oauth_consents").await? {
-        if !tx.schema().has_table("sp_oauth_consents").await? {
-            tx.schema()
+        tx.schema()
                 .create("sp_oauth_consents", |table| {
                     table.uuid("id").primary();
                     table.uuid("client_id");
@@ -79,12 +76,10 @@ pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
                         .name("sp_oauth_consents_subject_unique");
                 })
                 .await?;
-        }
     }
 
     if !tx.schema().has_table("sp_oauth_auth_codes").await? {
-        if !tx.schema().has_table("sp_oauth_auth_codes").await? {
-            tx.schema()
+        tx.schema()
                 .create("sp_oauth_auth_codes", |table| {
                     table.uuid("id").primary();
                     table.uuid("client_id");
@@ -115,7 +110,6 @@ pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
                         .name("sp_oauth_auth_codes_expiry_index");
                 })
                 .await?;
-        }
     }
     if !tx
         .schema()
@@ -132,8 +126,7 @@ pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
     }
 
     if !tx.schema().has_table("sp_oauth_access_tokens").await? {
-        if !tx.schema().has_table("sp_oauth_access_tokens").await? {
-            tx.schema()
+        tx.schema()
                 .create("sp_oauth_access_tokens", |table| {
                     table.uuid("id").primary();
                     table.uuid("client_id");
@@ -176,12 +169,10 @@ pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
                         .name("sp_oauth_access_tokens_user_index");
                 })
                 .await?;
-        }
     }
 
     if !tx.schema().has_table("sp_oauth_refresh_tokens").await? {
-        if !tx.schema().has_table("sp_oauth_refresh_tokens").await? {
-            tx.schema()
+        tx.schema()
                 .create("sp_oauth_refresh_tokens", |table| {
                     table.uuid("id").primary();
                     table.uuid("access_token_id");
@@ -223,12 +214,10 @@ pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
                         .name("sp_oauth_refresh_tokens_user_index");
                 })
                 .await?;
-        }
     }
 
     if !tx.schema().has_table("sp_oauth_device_codes").await? {
-        if !tx.schema().has_table("sp_oauth_device_codes").await? {
-            tx.schema()
+        tx.schema()
                 .create("sp_oauth_device_codes", |table| {
                     table.uuid("id").primary();
                     table.uuid("client_id");
@@ -266,7 +255,6 @@ pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
                         .name("sp_oauth_device_codes_expiry_index");
                 })
                 .await?;
-        }
     }
     Ok(())
 }
