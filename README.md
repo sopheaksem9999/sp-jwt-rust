@@ -1,176 +1,152 @@
 # sp-jwt-rust
 
-JWT authentication for [Laravel Rust](https://laravel.com/rust/docs): short-lived access tokens, rotating opaque refresh tokens, JWKS, and (behind Cargo features) MFA/OTP, API keys, devices, sessions, an OAuth server and external identities. It is the Rust counterpart of the PHP package `sopheak/sp-jwt-auth` and speaks the same wire contract, so the existing JS and Dart clients work unchanged.
+JWT authentication for [Laravel Rust](https://laravel.com/rust/docs): short-lived access tokens, rotating opaque refresh tokens, JWKS, and opt-in modules for MFA/OTP, passwordless first-factor OTP, API keys, devices, sessions, an OAuth 2.0 server, and external identities.
 
-Status: pre-release (`0.1.0`). See the [JWT Rust guide](docs/index.md) for setup, configuration, and supported modules.
+It is the Rust counterpart of [`sopheak/sp-jwt-auth`](https://packagist.org/packages/sopheak/sp-jwt-auth) and speaks the same wire contract, so the existing JS and Dart/Flutter client SDKs work against both backends.
 
-## Install
+- **Crate:** [crates.io/crates/sp-jwt-rust](https://crates.io/crates/sp-jwt-rust)
+- **API Docs:** [docs.rs/sp-jwt-rust](https://docs.rs/sp-jwt-rust)
+- **Repository:** [github.com/sopheaksem9999/sp-jwt-rust](https://github.com/sopheaksem9999/sp-jwt-rust)
+- **PHP package (contract owner):** [packagist.org/packages/sopheak/sp-jwt-auth](https://packagist.org/packages/sopheak/sp-jwt-auth)
+- **JS / TS SDK:** [`@sokpheak/sp-jwt-auth`](https://www.npmjs.com/package/@sokpheak/sp-jwt-auth)
+- **Dart / Flutter SDK:** [`sp_jwt_auth`](https://pub.dev/packages/sp_jwt_auth)
+
+---
+
+## Requirements
+
+- **Rust:** 1.99+ (edition 2024)
+- **laravel-rust:** 0.3
+
+## Installation
+
+Add `sp-jwt-rust` to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-sp-jwt-rust = { path = "../sp-jwt-rust" }
-# another database driver:
-# sp-jwt-rust = { path = "../sp-jwt-rust", default-features = false, features = ["jwt", "jwks", "postgres"] }
+sp-jwt-rust = "0.1"
 ```
 
-To update the website after editing the guide, run `npm run docs:sync-rust` in the sibling `sp-jwt-auth-docs` checkout and commit the synced pages and sidebar there.
+The default features enable `jwt`, `jwks`, and `sqlite`. To use PostgreSQL or MySQL/MariaDB, or to opt into additional modules:
 
-## Host wiring
+```toml
+[dependencies]
+sp-jwt-rust = { version = "0.1", default-features = false, features = ["jwt", "jwks", "postgres", "sessions", "mfa"] }
+```
+
+### Cargo Features
+
+| Feature | What it provides | Default |
+|---|---|---|
+| `jwt` | JWT signing/verification, rotating refresh tokens, `JwtGuard`, token endpoints, `AuthenticateJwt`, scope middlewares | Yes |
+| `jwks` | JWKS endpoint (`/.well-known/sp-jwt-auth/jwks.json`) and `sp-jwt:jwks` | Yes |
+| `sqlite` | SQLite database support via `laravel-rust/database-sqlite` | Yes |
+| `postgres` | PostgreSQL database support via `laravel-rust/database-postgres` | No |
+| `mysql` | MySQL/MariaDB database support via `laravel-rust/database-mysql` | No |
+| `mfa` | MFA challenge broker, email/SMS OTP, and TOTP + recovery codes (enables `totp`) | No |
+| `totp` | RFC 6238 TOTP enrolment/verification and AES-256-GCM secret encryption | No |
+| `first-factor-otp` | Passwordless OTP sign-in routes and rate-limit store | No |
+| `sessions` | Active session listing and single/all/device revocation routes + `NewDeviceLogin` event | No |
+| `devices` | Anonymous device registration, credential exchange, upgrade-to-user, and `AuthenticateDevice` (enables `sessions`) | No |
+| `account` | Email verification and password reset brokers | No |
+| `api-keys` | Scoped, IP-allowlisted API keys, rotation, `AuthenticateApiKey` + scope middlewares | No |
+| `oauth-server` | RFC 8628 device authorization and RFC 8693 token exchange grants | No |
+| `external-identities` | External identity provider linking and encrypted provider token storage | No |
+| `full` | Enables all database drivers and all production modules | No |
+
+> `testing` enables the in-process contract harness (`sp_jwt_rust::testing`) and is intended for tests/examples only, not production builds.
+
+---
+
+## Quick Start
+
+Register `SpJwtRustServiceProvider` and protect routes with `Authenticate::via::<JwtGuard>()`:
 
 ```rust
-Application::configure()
-    .with_providers(|providers| {
-        providers.add(sp_jwt_rust::SpJwtRustServiceProvider::new());
-    })
-    .with_routing(|routing, _| {
-        routing.routes(|route| {
-            // The middleware is mandatory: it runs the JWT request guard.
-            route
-                .get("/me", me)
-                .middleware(Authenticate::via::<sp_jwt_rust::JwtGuard>());
-        });
-    })
-    .create();
+use laravel::auth::Authenticate;
+use laravel::http::Authenticated;
+use laravel::prelude::*;
+use sp_jwt_rust::{JwtGuard, JwtPrincipal, SpJwtRustServiceProvider};
 
-async fn me(principal: Authenticated<sp_jwt_rust::JwtPrincipal>) -> String { /* .. */ }
+pub fn app() -> Application {
+    Application::configure()
+        .with_providers(|providers| {
+            providers.add(SpJwtRustServiceProvider::new());
+        })
+        .with_routing(|routing, _| {
+            routing.routes(|route| {
+                route
+                    .get("/me", me)
+                    .middleware(Authenticate::via::<JwtGuard>());
+            });
+        })
+        .create()
+}
+
+async fn me(principal: Authenticated<JwtPrincipal>) -> String {
+    format!("subject={}", principal.sub)
+}
 ```
 
-`laravel-rust` has no `with_auth` hook for a package guard (that registers the session guard only); a guard is a `RequestGuard` service used through `Authenticate::via`. A route that reads `Authenticated<JwtPrincipal>` without `Authenticate::via::<JwtGuard>()` answers `500` (fail closed, never a principal). A guard can only return a user or none, so every authenticator failure that is not infrastructure is a `401`; put throttling in middleware before the guard.
+Then bootstrap keys, migrations, and validate your configuration:
 
-Configuration is read from `SP_JWT_*` environment variables, identical to the PHP package (`SP_JWT_ISSUER`, `SP_JWT_ALGORITHM`, `SP_JWT_ACTIVE_KID`, `SP_JWT_REFRESH_HASH_KEY`, `SP_JWT_TOKEN_ENDPOINTS_ENABLED`, ...). Check a deployment with `sp-jwt:validate`.
+```bash
+cargo run -- sp-jwt:install --keys --write-env
+cargo run -- migrate
+cargo run -- sp-jwt:validate
+```
 
-## Signing keys and JWKS
+Configuration is read from `SP_JWT_*` environment variables mirroring `sopheak/sp-jwt-auth` (`SP_JWT_ISSUER`, `SP_JWT_ALGORITHM`, `SP_JWT_ACTIVE_KID`, `SP_JWT_REFRESH_HASH_KEY`, `SP_JWT_TOKEN_ENDPOINTS_ENABLED`, etc.).
 
-One algorithm applies to every key (`SP_JWT_ALGORITHM`: `RS256` default, `RS384`, `RS512`, `ES256`, `ES384`, `EdDSA`; `HS*` and `none` are never accepted), exactly as in the PHP package; each key must be of the matching type (RSA >= 2048 bits, P-256, P-384, Ed25519). Mixed-algorithm rotation is not supported. The header `alg` of an incoming token is only compared with the configured algorithm, never used to choose how to verify.
+---
 
-The active key comes from `SP_JWT_ACTIVE_KID` with `SP_JWT_PRIVATE_KEY_PATH` / `SP_JWT_PUBLIC_KEY_PATH`. Retired keys are listed in `SP_JWT_PREVIOUS_KIDS` (still verify, still published in the JWKS) and leaked keys in `SP_JWT_COMPROMISED_KIDS` (rejected at once, never published). Previous keys need a `keys.items.<kid>` entry, which a host adds to `SpJwtConfig` in code (the environment only describes the active key). The JWKS is served at `SP_JWT_JWKS_ROUTE` (default `/.well-known/sp-jwt-auth/jwks.json`, disable with `SP_JWT_JWKS_ENABLED=false`, cache with `SP_JWT_JWKS_CACHE_SECONDS`). `sp-jwt:keys [--algorithm --kid --path --rotate]` generates a pair and prints the environment changes (it never edits `.env` or prints the private key); `sp-jwt:jwks [--output --pretty --active-only]` prints the set.
+## Core Architecture & Modules
 
-Operational notes. The JWKS response carries `Cache-Control: public, max-age=300` (PHP sets none): behind a CDN or shared proxy a verifier that refetches after an unknown `kid` can be served the stale set for up to that long after a rotation. Set `SP_JWT_JWKS_CACHE_SECONDS=0`, or publish the new key as a verify-only `previous`/listed key before switching the active kid. Verification is stricter than PHP about claim types: `aud` must be a string (an array `aud` is rejected even when no audience is configured), and `jti`/`sid` must be UUIDs and `scopes` a list of strings; tokens issued by this package or by the PHP package are unaffected. `sp-jwt:keys` and `sp-jwt:validate` run even when the application is not configured yet (every other command and the server still refuse to boot with an invalid configuration); on non-Unix targets generated key files get the default permissions. The applied clock skew is capped at 300 seconds.
+### Guard & Middlewares (`jwt`)
 
-## Refresh tokens and the token service
+- **Guard:** `JwtGuard` is a `RequestGuard` used via `Authenticate::via::<JwtGuard>()`. Reading `Authenticated<JwtPrincipal>` without the middleware fails closed with `500`.
+- **Middlewares:** `AuthenticateJwt` (`401`), `RequireJwtScope` (all scopes, `403`), and `RequireAnyJwtScope` (any scope; empty list is `403`). Put `AuthenticateJwt` before scope middlewares to return `401` for anonymous callers.
+- **Custom principal:** Add a small middleware that reads `JwtPrincipal` from request extensions and inserts your application's own principal type.
 
-`TokenService` (bound by the provider and used by the request guard) issues an access JWT and an opaque refresh token `"<row uuid>.<64 lowercase hex>"`. Only `HMAC-SHA256(secret, hash key)` is stored. Hash keys come from `SP_JWT_REFRESH_HASH_KEY` (id `default`, at least 32 bytes) and `SP_JWT_HASH_KEY_ID`; a key marked `legacy` keeps verifying tokens minted under it, a `compromised` or removed key never does. Access tokens are checked against their row (not revoked, `expires_at` plus clock skew still ahead, `sub`, `sid` and `scopes` equal the row's); `last_used_at` is written per `SP_JWT_LAST_USED_INTERVAL_MINUTES` and a failed write never fails a request.
+### Signing Keys & JWKS (`jwt`, `jwks`)
 
-Rotation is single-flight: concurrent refreshes with one token produce exactly one new pair, and every other caller is `Unauthenticated`. Presenting an already used token **with its correct secret** is treated as theft: `RefreshTokenReuseDetected` is emitted and `SP_JWT_REUSE_DETECTION` is applied (`revoke_session`, the default, or `revoke_user`; `revoke_all` is an alias). Unlike the PHP package, the secret is verified first, so a replay with a wrong secret (anyone who only knows the public token id) revokes nothing and emits nothing. An unknown id, a malformed token, a bad secret, an expired token and a deleted subject are indistinguishable to the caller. A refresh token revoked by logout counts as used (PHP parity): presenting it again triggers reuse detection.
+- Supported algorithms (`SP_JWT_ALGORITHM`): `RS256` (default), `RS384`, `RS512`, `ES256`, `ES384`, `EdDSA`. `HS*` and `none` are always rejected, and incoming token `alg` headers are compared strictly against the configured algorithm.
+- Active key comes from `SP_JWT_ACTIVE_KID` + `SP_JWT_PRIVATE_KEY_PATH` / `SP_JWT_PUBLIC_KEY_PATH`. Retired keys (`SP_JWT_PREVIOUS_KIDS`) continue verifying and stay in JWKS; leaked keys (`SP_JWT_COMPROMISED_KIDS`) are rejected immediately and omitted from JWKS.
+- JWKS is served at `SP_JWT_JWKS_ROUTE` (default `/.well-known/sp-jwt-auth/jwks.json`, `Cache-Control: public, max-age=300` by default via `SP_JWT_JWKS_CACHE_SECONDS`).
 
-The default store for `SP_JWT_STORE=database` is `SqlTokenStore` over the application's database connection (PostgreSQL, MySQL/MariaDB, SQLite); host code can supply its own with `with_token_store`. Timestamps are stored as UTC wall-clock values, which matches a table written by the PHP package when its `app.timezone` is `UTC`. Events (`TokenIssued`, `TokenRefreshed`, `TokenRevoked`, `RefreshTokenReuseDetected`, `AllUserTokensRevoked`, `SessionRevoked`, `NewDeviceLogin`) carry ids only and go to the application's event dispatcher; override the destination with `with_event_sink`. `LaravelEventSink` delivers in the background and only inside an application scope (request, command, scope); an event raised elsewhere, or refused by the dispatcher, is reported with a fixed one-line warning on stderr (event name only) instead of being dropped silently. Hosts that alert on `RefreshTokenReuseDetected` should supply their own sink with `with_event_sink`.
+### Refresh Tokens & Token Endpoints (`jwt`)
 
-Refresh needs a `SubjectResolver` (`with_subject_resolver`) to find the account again. A configuration without one is refused at boot (and reported by `sp-jwt:validate` as `subject_resolver`); `sp-jwt:keys` and `sp-jwt:validate` still run without it. Timezone: the `app.timezone != UTC` warning of the PHP validator is not implemented (the framework config exposes no timezone); keep the database on UTC.
+- `TokenService` issues short-lived JWT access tokens and opaque refresh tokens (`"<uuid>.<64 lowercase hex>"`), storing only `HMAC-SHA256(secret, hash_key)` (`SP_JWT_REFRESH_HASH_KEY`, minimum 32 bytes).
+- Rotation is single-flight: concurrent refreshes with one token yield a single new pair; presenting an already used token with its valid secret triggers `RefreshTokenReuseDetected` and applies `SP_JWT_REUSE_DETECTION` (`revoke_session` or `revoke_user`).
+- Register a `SubjectResolver` (`with_subject_resolver`) so refresh can look up the account.
+- With `SP_JWT_TOKEN_ENDPOINTS_ENABLED=true`, mounts `POST /{prefix}/token/refresh` and `POST /{prefix}/token/revoke` (default prefix `auth`) supporting `body`, `cookie`, and `both` refresh transports, double-submit CSRF (`sp_csrf` / `X-SP-CSRF`), and optional `sp-laravel-api` error envelopes.
 
-## Token endpoints, middlewares and the contract gate
+### Optional Modules
 
-With `SP_JWT_TOKEN_ENDPOINTS_ENABLED=true` the provider mounts `POST /{SP_JWT_TOKEN_ENDPOINTS_ROUTE_PREFIX}/token/refresh` and `/token/revoke` (default prefix `auth`).
+- **MFA (`mfa`, `totp`):** `MfaChallengeBroker`, `OtpChallengeBroker`, and `TotpFactorBroker` for host-owned 2FA routes, with atomic attempt reservation, AES-256-GCM TOTP secret storage (`SP_JWT_TOTP_ENCRYPTION_KEY`), and single-use recovery codes.
+- **First-factor OTP (`first-factor-otp`):** Passwordless sign-in routes (`POST /otp/request`, `/otp/resend`, `/otp/resend-by-destination`, `/otp/verify`) with constant-time verification and atomic multi-bucket rate limiting.
+- **Sessions (`sessions`):** `GET /auth/sessions`, `DELETE /auth/sessions`, `DELETE /auth/sessions/devices/{deviceId}`, `DELETE /auth/sessions/{sessionId}`, and `NewDeviceLogin` events.
+- **Account security & API keys (`account`, `api-keys`):** `EmailVerificationBroker`, `PasswordResetBroker`, and `ApiKeyService` (`<prefix>_<env>_<public_id>.<secret>`) with `AuthenticateApiKey`, `RequireApiKeyScope`, and `RequireAnyApiKeyScope`.
+- **Devices (`devices`):** Anonymous device registration (`POST /{prefix}/devices`) and credential exchange (`POST /{prefix}/devices/token`), `AuthenticateDevice`, `AuthenticateUserOrDevice`, and `DeviceService::upgrade_to_user`.
+- **OAuth server (`oauth-server`):** RFC 8628 device authorization (`POST /{prefix}/device_authorization`) and RFC 8693 token exchange on `POST /{prefix}/token`.
+- **External identities (`external-identities`):** External provider account linking and encrypted provider token storage.
 
-- **Refresh source** (`SP_JWT_REFRESH_TRANSPORT`): `body` reads the JSON body only; `cookie` reads the HttpOnly cookie only (a body token is ignored); `both` lets a non-empty body token win, otherwise the cookie. CSRF (double submit: the `sp_csrf` cookie echoed in `X-SP-CSRF`) is checked only when the token came from the cookie; a mismatch is `403 {"message":"CSRF token mismatch."}`, never `401`, because clients read `401` as "session ended". Cookie parsing fails closed: a duplicated cookie name counts as no cookie, values over 512 bytes are ignored, and a `SameSite=None` cookie is always `Secure`.
-- **Failures** are `401 {"message":"Unauthenticated."}`; with `SP_JWT_TOKEN_ENDPOINTS_RESPONSE_ENVELOPE=sp-laravel-api` they also carry `error_code` (`10002`, `10008` for 403, `10004` for 400/413/422, `10010` for 5xx) and `data: null`. A failed cookie-borne refresh expires both cookies. Responses carry `Cache-Control: no-store`.
-- **Revoke** authenticates by bearer token first, then by the refresh token in the body or cookie, and is idempotent. It expires the cookies whenever the transport uses cookies and the request carried the refresh cookie.
-- **Middlewares**: `AuthenticateJwt` (`401`), `RequireJwtScope` (all scopes, else `403`) and `RequireAnyJwtScope` (any scope; an empty list is `403`). Add them with `.middleware(..)` on a route; the principal is then in `request.extension::<JwtPrincipal>()`.
-- **Scope middleware caveats**: `RequireJwtScope::new([])` with an empty list lets every request through, anonymous ones included (PHP `foreach` parity), so never build the list from data that can be empty; `RequireAnyJwtScope` with an empty list is `403`. Put `AuthenticateJwt` first for `401` on anonymous callers.
-- **`__extract` is semver-fragile**: the middlewares and host-route helpers fetch the package services through `laravel::http::__extract`, which is `#[doc(hidden)]` in `laravel-rust`. A `0.1.x` patch release can break it (a compile error, never a fail-open: an extraction error answers a fixed `500`). The crate was built and tested against `laravel-rust 0.1.5`; re-run the suite before upgrading, or pin `laravel-rust = "=0.1.5"` in your host.
-- **Custom envelopes**: register one with `SpJwtRustServiceProvider::with_response_envelope(name, Arc<dyn ResponseEnvelope>)` and select it by name; an unregistered name fails `sp-jwt:validate` and boot.
+---
 
-`scripts/contract_gate.sh` runs the client suites against `examples/contract_server.rs`, a loopback-only server with an in-memory store and an ephemeral signing key (`cargo run --features testing --example contract_server -- --port 18000 [--print-env]`). `--print-env` prints a throwaway token and the seeded user's password, so only use it when you mean to read them. The harness refuses to start under `APP_ENV=production`. In `CONTRACT_TRANSPORT=cookie` the refresh cookie path is `/auth` so a browser sends it to the host aliases `/auth/refresh` and `/auth/logout` as well as `/auth/token/*` (a host that mounts its own aliases outside the cookie path must set `SP_JWT_REFRESH_COOKIE_PATH` to cover them). Phase 1 covers the JS `auth`, `verify`, `mfa` and `sessions` contract suites, the JS and Dart offline suites and a Dart live smoke (including its OTP second-factor and first-factor steps). `--phase2` adds the JS `otp` and `account` contract suites, runs past a failing step and ends with a pass/fail table (a failure of the JS otp wrong-code test alone is reported as KNOWN, a client-side 401 vs 422 mismatch; any other failure is FAIL and the exit status is non-zero). The gate builds the harness with `--features testing,mfa,first-factor-otp,sessions,account,api-keys` and starts it with `CONTRACT_MFA=1 CONTRACT_OTP=1 CONTRACT_SESSIONS=1 CONTRACT_ACCOUNT=1 CONTRACT_API_KEYS=1`.
+## Console Commands (`sp-jwt:*`)
 
-## MFA: challenges, one-time codes and authenticator apps (`mfa` feature)
+| Command | Description |
+|---|---|
+| `sp-jwt:validate [--json]` | Checks keys, hash keys, store, and enabled modules (exits `1` on errors) |
+| `sp-jwt:keys --generate \| --rotate \| --retire --kid \| --revoke --kid` | Manages asymmetric signing keypairs (`0600`, atomic replace with `--force`, `--write-env`) |
+| `sp-jwt:install [--keys] [--write-env]` / `sp-jwt:setup` | Lists migrations, optionally generates keys, checks guard/hash key, and validates |
+| `sp-jwt:prune [--expired-days --revoked-days --chunk --dry-run --force --oauth]` | Prunes expired/revoked token rows in bounded chunks |
+| `sp-jwt:prune-devices` | Prunes expired/revoked device rows |
+| `sp-jwt:mcp --principal <id>` | Runs the read-only stdio MCP server (`validate`, `jwks`, `config` tools) |
+| `sp-jwt:boost` / `sp-jwt:agent` | Registers the MCP server in `.mcp.json` and installs agent skills/rules |
 
-`features = ["mfa"]` adds brokers only, as in the PHP package: the host owns the routes. `SpJwtServices::mfa` (an `MfaServices`) holds `challenges` (`MfaChallengeBroker`), `otp` (`OtpChallengeBroker`, when `SP_JWT_OTP_ENABLED=true` and a sender is registered) and `totp` (`TotpFactorBroker`, when `SP_JWT_TOTP_ENABLED=true`).
-
-- **Flow**: the host checks the password, calls `challenges.create(subject, TokenContext)` and answers `{ "challenge_id": .. }`; `otp.create_otp(challenge_id, OtpDestination::email(..))` sends a code through the registered sender; the second step calls `otp.verify_otp`, `totp.verify_totp` or `totp.verify_recovery_code`, each returning the stored `TokenContext` (exactly one caller gets it), and the host issues the token pair.
-- **Senders**: `with_otp_sender(Arc<dyn OtpChannelSender>)` or `with_otp_delivery_sender(..)`. `SP_JWT_OTP_ENABLED=true` with no sender refuses to boot (a host that delivers out of band registers a no-op sender). A failing sender deletes the new code, arms no cooldown, emits `OtpDeliveryFailed { reason }` (a fixed error-kind string, never the sender's message) and answers `SpJwtError::DeliveryFailed` (502).
-- **Stores**: `with_mfa_store` / `with_totp_store`; by default the SQL stores (`SqlMfaStore`, `SqlTotpStore`, tables `sp_jwt_mfa_challenges`, `sp_jwt_mfa_otp_codes`, `sp_jwt_totp_factors`, `sp_jwt_totp_recovery_codes`, PHP's column names) when `SP_JWT_STORE=database`, in-memory otherwise. Every race (attempt counters, single use of a code, a TOTP step or a recovery code, challenge completion) is decided by one conditional `UPDATE` whose `rows_affected` is the winner test.
-- **Failures** are one shape: `SpJwtError::Unauthenticated` for an unknown, expired or completed challenge, a wrong, replayed or locked code, a user without a factor, a malformed id or an oversize code. Unknown-challenge and no-factor paths do the same work as a real comparison.
-- **Attempts**: counters are reserved by a conditional write *before* the code is compared, so no number of concurrent guesses evaluates more than `max_attempts` comparisons. A resend or a new challenge cannot reset them (the new OTP row inherits `attempts`; at the cap `create_otp` answers `RateLimited`). TOTP locks for `SP_JWT_TOTP_LOCKOUT_MINUTES` after `SP_JWT_TOTP_MAX_ATTEMPTS` consecutive failures: the attempt that reaches the cap sets `locked_until` and resets the counter in the same `UPDATE`, so there is no moment where the cap is hit but the lock is not recorded. A success resets the counter (a right code on that last attempt succeeds and gives back the lock it took), and a lock that ends starts a fresh count (PHP parity).
-- **TOTP**: RFC 6238 HMAC-SHA1, steps `current-window ..= current+window` are all compared (no early exit), a step is accepted once and never at or before the last used one. The secret is stored as a Laravel `Encrypter`-compatible AES-256-GCM payload keyed by `SP_JWT_TOTP_ENCRYPTION_KEY` (`base64:`-prefixed 32 bytes; `APP_KEY` is never a fallback, and the key is validated at boot). The enrolment secret and `otpauth://` URI exist only in the `TotpEnrolment` returned by `enrol` (redacted `Debug`, no `Serialize`). Recovery codes (`xxxxx-xxxxx`) are shown once and stored as keyed hashes.
-- **Rulings that differ from PHP** (details in the interfaces doc): resend attempts are inherited (PHP reset them), `resend_cooldown_seconds` is enforced (PHP declared it and never used it), TOTP `digits` are limited to `6..=8` (the range `totp-rs` accepts), the unconfirmed-factor replace and the challenge completion are atomic, and one failure shape replaces PHP's differing messages.
-- **Throttling is the host's job.** OTP attempts are counted per challenge (and inherited by its resends), exactly as in PHP, not per user or per IP. An attacker who can mint new challenges (by passing the first factor again) gets a fresh set of OTP attempts each time, so the host must rate-limit login and challenge creation (per user and per IP). TOTP attempts are per factor and are not reset by new challenges.
-- **Housekeeping.** Finished challenges and OTP rows are never deleted by this crate (there is no prune command yet). Rows are small and carry no plaintext, but on a busy installation delete `sp_jwt_mfa_challenges` rows whose `expires_at` or `completed_at` is older than your retention window (and their `sp_jwt_mfa_otp_codes` rows, by `challenge_id`) from a scheduled job.
-- **Resend.** The previous code is retired only after the new one was delivered, so a failed send leaves the earlier code usable; when resends race, only the newest code stays open.
-- **Validate**: `sp-jwt:validate` and `boot()` check the parts that are switched on (key sizes and ranges, sender present, memory store acknowledgement), naming config keys only.
-- **Contract harness**: `CONTRACT_MFA=1` adds a second seeded user (`SP_CONTRACT_MFA_EMAIL`, default `mfa@example.test`) whose login answers `{ "challenge_id": .. , "mfa_required": true }`, host routes `POST /auth/login/2fa` (alias `/auth/mfa/verify`) and `POST /auth/login/2fa/resend`, and `GET /__contract/last-otp` for the code the in-process sender captured. The harness runs with a resend cooldown of 0 so the JS resend contract works right after a login (as against PHP); `contract_app_mfa(.., cooldown_secs)` enforces another value. Compiled only with the `testing` feature.
-
-## First-factor OTP sign-in (`first-factor-otp` feature)
-
-Passwordless sign-in by a code sent to an email address or phone number. The package mounts four routes under `SP_JWT_FFOTP_ROUTE_PREFIX` (default `otp`) when `SP_JWT_FFOTP_ENABLED=true`: `POST /otp/request` (202), `/otp/resend` (202), `/otp/resend-by-destination` (202) and `/otp/verify` (200, the token pair and the refresh cookie per `refresh_transport`). Bodies are Laravel-validated (a `422` with `message` and `errors`), the response envelope is `SP_JWT_FFOTP_RESPONSE_ENVELOPE` (`raw`, `laravel`, `sp-laravel-api`), and a non-raw `verify` adds a `user` member from the registered `FirstFactorUserSerializer` (default `{ "id": .. }`).
-
-- **Wiring**: `with_first_factor_user_resolver(Arc<dyn FirstFactorUserResolver>)` (find or create the user behind a proven destination), `with_otp_sender` / `with_otp_delivery_sender` (delivery; one sender slot shared with MFA), `with_first_factor_otp_store`, `with_rate_limit_store`, `with_first_factor_user_serializer`. Without a resolver the SQL `DefaultFirstFactorUserResolver` is used when `SP_JWT_FFOTP_USER_MODEL` names a **table** (not a model class: the Rust crate has no models) with `destination_columns` (`email` / `phone`) and `requested_type_column`; all names must be plain SQL identifiers (letters, digits, `_`). Identifiers are always quoted, so reserved words work, but on PostgreSQL a quoted name is case-sensitive (write it exactly as the table has it) and a schema-qualified table (`public.users`) is not supported: the table is looked up in the connection's current schema. The default resolver matches the address (lower-cased for email) in one column and `create` inserts only that column and the requested type, so a users table with other NOT NULL columns needs a host resolver. When several rows share an address the lowest numeric id wins.
-- **Codes** are drawn uniformly from the OS random source, stored only as keyed hashes (`code_hash`, `destination_hash` with the `hash_key_id` that made them) and compared in constant time. A code is single use (one conditional `UPDATE`), expires after `SP_JWT_FFOTP_TTL_MINUTES` and allows `SP_JWT_FFOTP_MAX_ATTEMPTS` guesses: each guess is reserved by a conditional write before it is compared, so concurrent guesses never exceed the cap. A resend inherits the attempts already spent (PHP reset them), and while the new code is being delivered the old and the new code share one budget: a guess spends it on both, in one atomic step. A successful `verify` ends the resend cooldown (nothing is pending, so the next sign-in does not wait); the per-destination and per-IP send counts keep counting and the previous code is retired only after the new one was delivered; when resends race, only the newest code stays open.
-- **No enumeration**: `request` never looks the user up (the answer is the same for known and unknown destinations; the user is resolved only after a correct code). An unknown or malformed `otp_id`, a wrong, expired, used or locked code and a resolver that yields no user are one bare `401`, and unknown ids cost the same hashing as a real check. A `resend` for an unknown id and for a different destination are the same `422` and both count against the per-IP bucket.
-- **Rate limits** (`limits.*`): per destination, per IP, per verify IP, optional `send_per_destination` / `send_per_ip` / `sms_per_project`, in one atomic multi-bucket `RateLimitStore` (a denied request consumes nothing; IPv6 is bucketed by /64). The default `MemoryRateLimitStore` is bounded and per process: with several instances, or where a restart must not reset counters, supply a shared implementation with `with_rate_limit_store` (`sp-jwt:validate` warns in production). A `429` carries `Retry-After`.
-- **Per-identifier throttling is the host's job, in addition.** The package limits per destination and per IP, but a host should also throttle by whatever identifies the caller in its own terms (account, device, tenant, SMS spend) in front of these routes, and must rate-limit anything that mints codes for a known user by another path.
-- **Test mode** (`SP_JWT_FFOTP_TEST_MODE`, `TEST_CODE`, `TEST_CODES`) accepts fixed codes and delivers nothing. It is fail-closed by allow-list: it is active only when `APP_ENV` is `local`, `testing`, `dev` or `development` (so `live`, `prd`, `staging`, a typo or an unset name never accept a fixed code), the policy checks the environment it was built with on every call, `sp-jwt:validate` and `boot()` refuse it outside `local`, `testing`, `dev` and `development`, and its messages never print a code.
-- **Housekeeping.** Rows of `sp_jwt_first_factor_otp_codes` (and the MFA tables) are never deleted by this crate (no prune command yet): delete rows whose `expires_at` or `verified_at` is older than your retention window from a scheduled job. Rotating the hash key keeps old rows verifiable until they expire (`hash_key_id` selects the key), but removing a retired key invalidates the codes still open.
-- **`verify` needs `destination` and `channel`** (a deliberate change from PHP, which resolved without them): only a hash of the address is stored, so a resolver can learn the address from the request alone. A request without both is a `422` (`Destination is not valid.`) answered before any attempt is spent or the code consumed, so the resolver never receives an empty address and a client that forgot the field can retry. Clients that sign in by code must send both fields with `verify` (the Dart client does; check yours).
-- **Contract harness**: `CONTRACT_OTP=1` mounts the routes with test mode and the fixed code `SP_CONTRACT_OTP_CODE` (default `123456`) for `SP_CONTRACT_OTP_DESTINATION` (default `otp@example.test`; a destination resolves to a user of the harness directory, created on first use), answers 404 under `/otp-disabled/*` and refuses `APP_ENV=production`. `scripts/contract_gate.sh --suite otp` runs the JS `otp` contract suite.
-
-## Sessions and new-device events (`sessions` feature)
-
-A session is one login: its access and refresh token rows share a `session_id`. With `SP_JWT_SESSION_ROUTES_ENABLED=true` the package mounts four routes under `SP_JWT_SESSION_ROUTES_PREFIX` (default `auth/sessions`), all behind `AuthenticateJwt` (and then any `session_routes.middleware`): `GET /auth/sessions` (`{"sessions":[{id, current, device_id, device_name, ip_address, user_agent, last_used_at, created_at}]}`), `DELETE /auth/sessions` (revoke every other session of the caller; the bearer's own is kept), `DELETE /auth/sessions/devices/{deviceId}` and `DELETE /auth/sessions/{sessionId}`. These are the routes the JS (`spJwtAuthSessionEndpoints`) and Dart (`SessionsHost.spJwtAuth`) clients call.
-
-- **Ownership and no enumeration**: every query and every revoke is scoped by the caller's `subject_type` and `subject_id` inside one conditional statement, so a user can never list or revoke another user's session. A session id that is malformed, unknown or belongs to someone else is the same `404 {"message":"Not found."}`. A session that is already revoked is also `404` (PHP answers `200`; this crate counts the rows it revoked): the JS client's `sessions(auth).revoke(id)` rejects with a 404 `SpAuthError` on a double revoke (and leaves the local session alone), so a UI that can fire it twice should ignore a 404 there.
-- **Completeness**: a revoke ends the access and refresh rows of the session together, in one transaction on the SQL store, and emits one `SessionRevoked` per session. Every SQL revoke (`DELETE /{id}`, `DELETE /devices/{id}`, `DELETE /` and `TokenService::revoke_session` / `revoke_all_for_subject`) starts with `SELECT ... FOR UPDATE` on the live refresh rows it is about to change on PostgreSQL and MySQL/MariaDB, so a refresh rotation in flight (which holds its old row `FOR UPDATE` while inserting the next rows) is waited for and its new rows are revoked too; on SQLite the single writer gives the same result. Under heavy contention MySQL may deadlock a revoke against a rotation: revokes retry up to 10 times before answering `500`. Verified live on PostgreSQL 18 and MariaDB 11.7 (300 racing iterations each with and without jitter, no live row left); MySQL 8 itself was not run. A session with a live access token but no refresh row can still be revoked.
-- **Bounds**: the list returns at most 500 sessions (newest first by last use, then creation). Session ids must be canonical UUIDs and device ids 1 to 128 bytes without control characters; anything else is a `404` before the store is touched. Responses carry `Cache-Control: no-store`.
-- **Store**: `SessionStore` is a sibling of `TokenStore`. `SP_JWT_STORE=memory` and `database` use the token store the provider builds (`MemoryTokenStore`, `SqlTokenStore`); a host that supplies its own token store supplies its own with `with_session_store` (`sp-jwt:validate` and `boot()` refuse routes or `new_device_event` without one).
-- **Extra middleware**: names in `session_routes.middleware` run after the JWT guard and must be registered with `with_named_middleware(name, Arc<dyn NamedMiddleware>)` (any `laravel` `Middleware` implements it). An unregistered name stops boot, naming the config key only.
-- **`NewDeviceLogin`** (`SP_JWT_NEW_DEVICE_EVENT=true`) is emitted from `issue_token_pair` when a user who has signed in before signs in on a device id, or an IP plus user-agent pair, never seen for that subject (revoked and expired rows count as seen; a first sign-in ever never fires). The context must describe a *login*: `TokenContext::new()` presets a session id (as PHP `make()` does), which means "issue into an existing session" and never fires; set `context.session_id = None` (or build the context without one) in the login handler and add `with_device(..)` and `user_agent` / `ip_address` metadata. First-factor OTP and device logins use `new()` and, as in PHP, do not fire the event.
-- **Tenancy**: sessions are keyed by `subject_type` and `subject_id` only. A multi-tenant host should encode the tenant into one of them (for example `jwt_subject_type = "user@tenant-7"`), otherwise one subject id shared by two tenants shares sessions.
-- **Host duties**: throttle the session routes (the package does not), and prune. `MemoryTokenStore` never drops revoked or expired rows and is for tests and the contract harness; the SQL tables are pruned by the host (delete rows whose `expires_at` or `revoked_at` is older than you need for `NewDeviceLogin` history, which reads them).
-- **Contract harness**: `CONTRACT_SESSIONS=1` enables the routes and `new_device_event`; the harness `POST /auth/login` records the request `User-Agent` and an optional `X-Contract-Device-Id` (and `X-Contract-Device-Name`) header, and logs in with no session id. `scripts/contract_gate.sh --suite sessions` runs the JS `test/sessions` suites against it, and `--phase1` runs the Dart smoke's list and revoke-others step.
-
-## Account security and API keys (`account`, `api-keys` features)
-
-The package ships brokers and middleware, not routes (as the PHP package): the host owns `forgot-password`, `reset-password`, `verify-email` and its own key management routes. `SpJwtServices::{email_verification, password_reset, api_keys}` hold the services (and the container resolves `EmailVerificationBroker`, `PasswordResetBroker` and `ApiKeyService`) when the module is enabled, a `SubjectResolver` is registered (brokers) and the hash keys are valid. Delivery is a host trait: `with_email_verification_sender` / `with_password_reset_sender` (without one the dispatch, token included, is returned to the caller). Stores: `with_account_token_store` and `with_api_key_store`; `SP_JWT_STORE=database` uses `SqlAccountTokenStore` / `SqlApiKeyStore` (migrations `000030` and `000031`: PHP's tables, columns and index names; `user_id` is `string(64)`), `memory` the bounded in-memory stores (tests and local use; refused outside `local`/`testing` by `sp-jwt:validate`).
-
-- **Tokens**: `<uuid>.<64 lowercase hex>`; only the HMAC of the secret and of the normalized email (trimmed, ASCII-lowercased) is stored, under the same hash key id as refresh tokens (legacy keys keep verifying). Comparisons are constant time. Every failure is the same `SpJwtError::Unauthenticated` and costs one HMAC (unknown, malformed, locked, expired and wrong tokens alike), so neither the answer nor the work tells a caller which ids exist.
-- **Single use and attempts**: consumption is one conditional `UPDATE ... WHERE used_at IS NULL AND expires_at > now` (50 racing consumers produce one winner, tested on SQLite, PostgreSQL and MariaDB). A reset check **reserves** an attempt (`attempts = attempts + 1 WHERE attempts < max_attempts`) before it compares, so no number of concurrent guesses can run more than `max_attempts` comparisons and a locked token rejects even the right secret; a right secret on a non-consuming `verify_reset_token` gives its attempt back. Creating a reset kills the subject's older pending ones, and a winning consume kills the rest, in the same transaction.
-- **Host route rules**: take `{token, email, password}`, call `verify_reset_token`, require `result.email_matches(&hasher, email)` (PHP never checked the pairing), `consume_reset_token`, set the password with a vetted hash (bcrypt/argon2 with proper parameters), then **revoke every session of the subject** (`TokenService::revoke_all_for_subject`; a reset does not do it for you). `forgot-password` must answer identically (status, body, timing class) for known and unknown addresses and must not reveal a failing sender; the harness route is the reference.
-- **API keys**: `<prefix>_<environment>_<public_id>.<secret>` (default `spak_live_<16 chars of a-z0-9>.<64 hex>`); the secret is shown once, only its HMAC is stored, and validation looks the row up by the unique public id then compares in constant time before anything else about the key (revoked, expired, wrong environment, address list) is observable. `rotate_api_key` copies scopes, claims, address list and name and **keeps the old expiry**: it cannot extend a lifetime or widen scopes; concurrent rotations of one key create one successor (one transaction; PostgreSQL/MySQL `revoke_for_owner` locks the owner's live rows first so no successor outlives it). `rotate_api_key_owned` / `revoke_api_key_owned` take the caller's `(owner_type, owner_id)` and put it in the statement. `allowed_ips` accepts at most 64 IPs or CIDRs (`None` allows any address, `Some([])` none; an unknown peer address is never allowed by a list). `AuthenticateApiKey` (`401`), `RequireApiKeyScope` (all scopes, `403`) and `RequireAnyApiKeyScope` (any scope; empty list `403`) read the bearer token (header at most 16 KiB), use `client_ip` only (`X-Forwarded-For` counts only from a trusted proxy) and store `ApiKeyPrincipal` in the request extensions; the scope middlewares never authenticate by themselves (no principal is `403`), and `RequireApiKeyScope::new([])` passes every authenticated key. `key_preview` (the first `min(18, len("<prefix>_<env>_<public_id>."))` characters, `...`, last 4) never shows secret characters beyond the last four, whatever the prefix, environment or public id length; those last four are readable by anyone who can read the table or a listing, so do not show it to untrusted readers. On MySQL/MariaDB owner, subject and public-id comparisons are `BINARY` (exact), so `Acme`, `ACME` and `acme` are different owners.
-- **Validation** (`sp-jwt:validate`, boot): ttls and `max_attempts` in range, `prefix` / `environment` `[a-z0-9]+` (at most 30), `public_id_length` 8-64, `secret_bytes` 16-64, `allow_never_expires=false` needs `max_ttl_days > 0` or `default_ttl_days`, a store and the hash key.
-- **Host duties**: throttle `forgot-password`, `reset-password`, `verify-email` and key creation per IP and per address (the crate ships no route and no throttle; `RateLimitStore` from the `first-factor-otp` feature is available), prune `sp_jwt_email_verification_tokens`, `sp_jwt_password_reset_tokens` and revoked or expired `sp_jwt_api_keys` rows (the memory stores are for tests), and revoke sessions after a password change. Caveats: a failing sender leaves the older reset tokens dead (the new one is removed with the failed delivery); two live reset tokens can exist for a moment under racing creates, and the first consume kills the other; a legitimate `verify_reset_token` racing the last allowed attempt can lose to the reservation; `sp_jwt_api_keys.public_id` lookups are exact (MySQL's case-insensitive collation is filtered in code); MySQL 8 itself was not run (PostgreSQL 18 and MariaDB 11.7 were).
-- **Contract harness**: `CONTRACT_ACCOUNT=1` mounts `POST /auth/forgot-password` (always `202 {"message":"ok"}`), `/auth/reset-password`, `/auth/resend-email-verification` (bearer) and `/auth/verify-email`, and exposes the last token only to a loopback peer at `GET /__contract/last-reset-token` and `/last-verification-token`; `CONTRACT_API_KEYS=1` mounts `GET /integrations/ping` behind `AuthenticateApiKey` + `RequireApiKeyScope::new(["ping"])` and `--print-env` adds `SP_CONTRACT_API_KEY` (a throwaway in-memory key). `scripts/contract_gate.sh --suite account` runs the JS account suite and `--phase2` everything.
-- **Harness is not a template for timing or ordering**: the contract routes are test fixtures. In your own routes (1) make `forgot-password` take the same work for known and unknown addresses (the harness inserts a token only for known ones, a timing oracle) and throttle it; (2) revoke the subject's sessions and set the password in an order you can recover from (the harness sets the password first, so a failed revoke leaves the token consumed and the password changed); (3) hash a dummy password for unknown users so login timing does not tell them apart from known ones; (4) never trust a loopback peer address behind a same-host reverse proxy (the harness binds loopback only and exposes `last-reset-token` to loopback peers for the gate).
-
-## Devices (`devices` feature)
-
-With `SP_JWT_DEVICES_ENABLED=true` an anonymous app registers a **device** and gets a long-lived credential plus its own tokens. `POST /{prefix}/devices` (default prefix `auth`; body `platform`, optional `name`, `client_version`, `attestation`) answers `201 {device_id, device_credential, access_token, [refresh_token], token_type, expires_in}`; `POST /{prefix}/devices/token` (`credential`, optional `attestation`) exchanges the credential for a new pair (`200`, `device_id` plus the tokens). The credential (`{uuid}.{64 hex}`) is shown once and stored HMAC-hashed.
-
-- **A device token is not a user token.** The subject type is `device`; `AuthenticateJwt`, `RequireJwtScope`, `RequireAnyJwtScope` and `JwtGuard` refuse it (the device scopes never matter), and the session routes with them. Use `AuthenticateDevice` (a live device token whose row is not revoked; stores a `DevicePrincipal`, never a bare `JwtPrincipal`) or `AuthenticateUserOrDevice`. A host subject whose type is `device` is refused by the resolver.
-- **Ownership**: `DeviceService::upgrade_to_user` needs a `DeviceProof`, which only a verified credential (`authenticate`) or a live device token (`proof_from_principal`) can produce. It links the user, optionally ends the device's own guest sessions and issues the user's pair carrying the device id. `revoke` ends the device and every session started on it; `revoke_for_user` only that user's links and sessions.
-- **Failure shape**: `401 {"message"}` with one fixed text per cause (unknown, wrong-secret, revoked and malformed credentials are indistinguishable and cost the same HMAC); attestation is fail-closed (required with no verifier, absent, rejected, an error or a 5 s timeout all refuse; `boot()` refuses required attestation with no verifier). Registration, exchange and rate limiting share one per-IP bucket (`429` with `Retry-After`; IPv6 is bucketed per /64). Bodies over 16 KiB are `413`, attestation over 8 KiB is `422`.
-- **Host wiring**: `with_device_store` (default memory or `SqlDeviceStore` by `SP_JWT_STORE`), `with_attestation_verifier`, `with_rate_limit_store` (the default limiter is per process). Migration `000040` creates `sp_jwt_devices` and `sp_jwt_device_users` (uuid keys; the crate does not read PHP's integer-keyed tables). Host duty: prune devices (`prune_candidates`/`delete` are available) and throttle at the edge.
-- **Operational notes**: the default rate limiter is in memory (per process; `sp-jwt:validate` warns under `APP_ENV=production`), and a limiter outage fails closed (`500`), so supply a shared `RateLimitStore` for several instances. Without `trust_proxies` behind a load balancer every client shares one bucket (the crate never reads `X-Forwarded-For`). The device-token refusal in user guards (`reject_subject_types`) is active only while `devices.enabled` is true: turning the module off while device tokens are still valid lets them reach user guards as subject type `device`, so let them expire (or revoke them) first. `POST /token/revoke` with only a device bearer is `401`; a device logs out with its refresh token in the body or cookie.
-- **Contract harness**: `CONTRACT_DEVICES=1` enables the routes; `scripts/contract_gate.sh` builds with the `devices` feature.
-
-## OAuth server: device authorization and token exchange (`oauth-server` feature)
-
-`POST /{route_prefix}/device_authorization` (RFC 8628, `oauth_server.device.enabled`) and the `urn:ietf:params:oauth:grant-type:device_code` and `urn:ietf:params:oauth:grant-type:token-exchange` (RFC 8693, `oauth_server.token_exchange.enabled`) grants of `POST /{route_prefix}/token`. Both are off by default and a client needs the grant in `allowed_grants`.
-
-- **Device flow.** `OAuthServerService::request_device_authorization` issues a `device_code` (`spdc_` prefix, hashed at rest, shown once) and an 8 letter `user_code` (`BCDF-GHJK` style, hashed). Your verification page calls `resolve_device_user_code`, then `approve_device_code` or `deny_device_code` for the signed-in user. Polling enforces `interval` and `slow_down` (+5 s, capped at 300), expiry and one-time redemption with a single conditional `UPDATE`. User code guesses are limited per `throttle_key` (you pass one per signed-in user or source address) and globally, before the lookup. `oauth_server.device.verification_uri` is required (https, or http on loopback; the same check the server runs per request). A consent with an empty scope list is `invalid_scope`; pass no consent to approve what the device asked for. Rate-limit `/device_authorization` per source address: the pending cap is soft.
-- **Token exchange.** Access token to access token only. The subject must belong to the calling client or a client listed in its `exchange_subject_clients`; scopes can only narrow, the new token never outlives the subject, carries `act`, `exchanged_from` and `exchange_depth` claims, has no refresh token and is limited by `token_exchange.max_depth` (1 to 5). `actor_token`, `audience` and `resource` are refused with `invalid_request`. The response adds `issued_token_type`.
-- **Host duties.** Serve the verification page and authenticate its user; pass a throttle key to `approve_device_code`; the in-memory store is for tests (`sp-jwt:validate` refuses it in production); rotating the hash key makes pending user codes unresolvable for at most the device `ttl_minutes`.
-
-## Bridging to your own principal type
-
-The crate defines its own `JwtPrincipal` and never depends on another auth crate. If your application has its own principal type, add a small middleware that reads `JwtPrincipal` from the request extensions and inserts yours.
+---
 
 ## License
 
 MIT
-
-## Console commands (`sp-jwt:`)
-
-All commands write only under `APP_BASE_PATH`, never print a key, token or `.env` value, and name settings only.
-
-| Command | What it does |
-| --- | --- |
-| `sp-jwt:validate [--json]` | Checks keys, hash keys, store and every enabled module (exit 1 on errors; warnings do not change the exit code). Runs on a fresh install. |
-| `sp-jwt:keys --generate / --rotate / --retire --kid / --revoke --kid` | Key management. Files are created `0600` with `O_EXCL`; `--force` replaces atomically; `--write-env` adds missing lines to `.env` and never changes an existing value; `--print-private-key` works only in local, testing, dev and development. No action flag exits 1. |
-| `sp-jwt:install [--keys] [--write-env]`, `sp-jwt:setup [--keys] [--write-env]` | Lists the package migrations (run `migrate`), optionally generates keys, checks the refresh hash key and the request guard, then validates. |
-| `sp-jwt:prune [--expired-days --revoked-days --chunk --dry-run --force --oauth]`, `sp-jwt:prune-devices` | Retention. Refuses without `--dry-run` or `--force`; bounded chunks and a batch ceiling; exits 1 on a store that cannot prune. A live refresh token keeps its access row; user tokens survive `prune-devices`. |
-| `sp-jwt:mcp --principal <id>` | Read-only stdio MCP server (tools `validate`, `jwks`, `config`); lines are limited to 64 KiB and stdout carries JSON-RPC only. |
-| `sp-jwt:boost [--command --principal]`, `sp-jwt:agent [--skill --rules --mcp --all --force]` | Register the MCP server in `.mcp.json` (merge, never overwrites an unparseable file; keys are re-sorted on rewrite) and install the agent skill and rules create-only. |
-
-External identities (`external-identities` feature): enable with `SP_JWT_EXTERNAL_IDENTITIES_ENABLED`. Provider tokens are stored only with `SP_JWT_EXTERNAL_STORE_PROVIDER_TOKENS` and encrypted with `APP_KEY` unless the host supplies `with_provider_token_cipher`. `sp-jwt:validate` errors on encrypted storage without a cipher and on unencrypted storage outside local and test environments.
-
-`boost` and `agent` exit 1 when the validation they run at the end reports errors, even though their files were written (they print "The files were written, but the command exits 1 ..."); on a fresh install without keys that is always the case. Key and `.env` file checks are made path by path rather than with `openat` file descriptors, which leaves a time-of-check window; this is an accepted limit: exploiting it needs a local attacker who can already write inside the operator's project directory while the command runs (and could read `.env` anyway), the final create uses `O_EXCL` (refuses a symlink at the leaf) and `rename` replaces a link instead of following it. With `--write-env` the key paths are written absolute when `APP_BASE_PATH` differs from the working directory.
-
-PostgreSQL note: the SQL stores (token rotation, retention, external identities) assume the default `READ COMMITTED` isolation; under `REPEATABLE READ` or `SERIALIZABLE` concurrent upserts and prune batches can fail with serialization errors, which surface as store errors (fail closed) and are retried a bounded number of times.

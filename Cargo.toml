@@ -4,6 +4,9 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.99"
 license = "MIT"
+readme = "README.md"
+repository = "https://github.com/sopheaksem9999/sp-jwt-rust"
+homepage = "https://github.com/sopheaksem9999/sp-jwt-rust"
 description = "JWT auth, rotating refresh tokens, API keys and OAuth server mode for Laravel Rust."
 
 [features]
