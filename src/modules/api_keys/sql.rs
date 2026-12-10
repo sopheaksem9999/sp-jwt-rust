@@ -11,8 +11,8 @@
 //! rows or waits for it, and no successor outlives the revoke. Database errors become a fixed
 //! `SpJwtError::Store` text: never the SQL, a parameter or a driver message.
 
-use laravel::db::sqlx::AssertSqlSafe;
-use laravel::db::{AnyConnection, AnyQuery, AnyRow, Value};
+use laravel::db::AssertSqlSafe;
+use laravel::db::{Connection, Query, Row, Value};
 use serde_json::Value as Json;
 use uuid::Uuid;
 
@@ -189,7 +189,7 @@ impl SqlApiKeyStore {
         ApiKeySql::render(dialect)
     }
 
-    fn conn(&self) -> SpJwtResult<(AnyConnection, Dialect)> {
+    fn conn(&self) -> SpJwtResult<(Connection, Dialect)> {
         #[allow(unused_mut)]
         let (connection, mut dialect) = connect(self.connection.as_deref())?;
         #[cfg(feature = "testing")]
@@ -200,7 +200,7 @@ impl SqlApiKeyStore {
     }
 }
 
-fn record_from(row: &AnyRow) -> SpJwtResult<ApiKeyRecord> {
+fn record_from(row: &Row) -> SpJwtResult<ApiKeyRecord> {
     let allowed_ips = match get::<Option<Json>>(row, "allowed_ips")? {
         None | Some(Json::Null) => None,
         Some(other) => Some(
@@ -231,7 +231,7 @@ fn record_from(row: &AnyRow) -> SpJwtResult<ApiKeyRecord> {
     })
 }
 
-fn bind_record<'q>(query: AnyQuery<'q>, r: &ApiKeyRecord) -> SpJwtResult<AnyQuery<'q>> {
+fn bind_record<'q>(query: Query<'q>, r: &ApiKeyRecord) -> SpJwtResult<Query<'q>> {
     Ok(query
         .bind(r.id)
         .bind(r.owner_type.as_str())

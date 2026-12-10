@@ -16,8 +16,8 @@
 //! exact row afterwards and fails closed without touching the other row. Database errors become
 //! a fixed `SpJwtError::Store` text.
 
-use laravel::db::sqlx::AssertSqlSafe;
-use laravel::db::{AnyConnection, AnyQuery, AnyRow, Value};
+use laravel::db::AssertSqlSafe;
+use laravel::db::{Connection, Query, Row, Value};
 use serde_json::Value as Json;
 use uuid::Uuid;
 
@@ -185,7 +185,7 @@ impl SqlExternalIdentityStore {
         ExternalIdentitySqlText::render(dialect)
     }
 
-    fn conn(&self) -> SpJwtResult<(AnyConnection, Dialect)> {
+    fn conn(&self) -> SpJwtResult<(Connection, Dialect)> {
         #[allow(unused_mut)]
         let (connection, mut dialect) = connect(self.connection.as_deref())?;
         #[cfg(feature = "testing")]
@@ -196,7 +196,7 @@ impl SqlExternalIdentityStore {
     }
 }
 
-fn record_from(row: &AnyRow) -> SpJwtResult<ExternalIdentityRecord> {
+fn record_from(row: &Row) -> SpJwtResult<ExternalIdentityRecord> {
     let mut record = ExternalIdentityRecord::new(
         &get::<String>(row, "provider")?,
         &get::<String>(row, "provider_user_id")?,
@@ -218,7 +218,7 @@ fn record_from(row: &AnyRow) -> SpJwtResult<ExternalIdentityRecord> {
     Ok(record)
 }
 
-fn bind_tokens<'q>(query: AnyQuery<'q>, tokens: Option<&Json>) -> AnyQuery<'q> {
+fn bind_tokens<'q>(query: Query<'q>, tokens: Option<&Json>) -> Query<'q> {
     match tokens {
         Some(tokens) => query.bind(Value::json(tokens)),
         None => query.bind(None::<Json>),
@@ -227,10 +227,10 @@ fn bind_tokens<'q>(query: AnyQuery<'q>, tokens: Option<&Json>) -> AnyQuery<'q> {
 
 /// Binds `email .. updated_at` (the eight profile values) in the order of [`PROFILE_SET`].
 fn bind_profile<'q>(
-    query: AnyQuery<'q>,
+    query: Query<'q>,
     r: &ExternalIdentityRecord,
     updated_at: i64,
-) -> SpJwtResult<AnyQuery<'q>> {
+) -> SpJwtResult<Query<'q>> {
     let query = query
         .bind(r.email.clone())
         .bind(r.email_verified)

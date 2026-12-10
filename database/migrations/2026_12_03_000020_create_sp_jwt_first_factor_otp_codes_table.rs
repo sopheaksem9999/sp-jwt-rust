@@ -1,9 +1,9 @@
 //! `sp_jwt_first_factor_otp_codes`: column and index parity with sp-jwt-auth
 //! `2026_08_10_000001_create_sp_jwt_first_factor_otp_codes_table.php`.
 
-use laravel::db::AnyTransaction;
+use laravel::db::Transaction;
 
-pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
+pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
     if tx
         .schema()
         .has_table("sp_jwt_first_factor_otp_codes")

@@ -9,8 +9,8 @@
 
 use std::fmt;
 
-use laravel::db::sqlx::AssertSqlSafe;
-use laravel::db::{AnyQuery, AnyRow, Value};
+use laravel::db::AssertSqlSafe;
+use laravel::db::{Query, Row, Value};
 use uuid::Uuid;
 
 use super::{
@@ -83,7 +83,7 @@ fn small(value: u16) -> i64 {
     i64::from(value)
 }
 
-fn small_from(row: &AnyRow, column: &str) -> SpJwtResult<u16> {
+fn small_from(row: &Row, column: &str) -> SpJwtResult<u16> {
     u16::try_from(get::<i64>(row, column)?).map_err(|_| row_error())
 }
 
@@ -249,7 +249,7 @@ impl SqlMfaStore {
     }
 }
 
-fn challenge_from(row: &AnyRow) -> SpJwtResult<MfaChallengeRecord> {
+fn challenge_from(row: &Row) -> SpJwtResult<MfaChallengeRecord> {
     Ok(MfaChallengeRecord {
         id: get(row, "id")?,
         user_type: get(row, "user_type")?,
@@ -263,7 +263,7 @@ fn challenge_from(row: &AnyRow) -> SpJwtResult<MfaChallengeRecord> {
     })
 }
 
-fn otp_from(row: &AnyRow) -> SpJwtResult<MfaOtpRecord> {
+fn otp_from(row: &Row) -> SpJwtResult<MfaOtpRecord> {
     Ok(MfaOtpRecord {
         id: get(row, "id")?,
         challenge_id: get(row, "challenge_id")?,
@@ -282,7 +282,7 @@ fn otp_from(row: &AnyRow) -> SpJwtResult<MfaOtpRecord> {
     })
 }
 
-fn bind_challenge<'q>(query: AnyQuery<'q>, c: &MfaChallengeRecord) -> SpJwtResult<AnyQuery<'q>> {
+fn bind_challenge<'q>(query: Query<'q>, c: &MfaChallengeRecord) -> SpJwtResult<Query<'q>> {
     Ok(query
         .bind(c.id)
         .bind(c.user_type.as_str())
@@ -296,7 +296,7 @@ fn bind_challenge<'q>(query: AnyQuery<'q>, c: &MfaChallengeRecord) -> SpJwtResul
         .bind(ts(c.created_at)?))
 }
 
-fn bind_otp<'q>(query: AnyQuery<'q>, o: &MfaOtpRecord) -> SpJwtResult<AnyQuery<'q>> {
+fn bind_otp<'q>(query: Query<'q>, o: &MfaOtpRecord) -> SpJwtResult<Query<'q>> {
     Ok(query
         .bind(o.id)
         .bind(o.challenge_id)
@@ -620,7 +620,7 @@ impl SqlTotpStore {
     }
 }
 
-fn factor_from(row: &AnyRow) -> SpJwtResult<TotpFactorRecord> {
+fn factor_from(row: &Row) -> SpJwtResult<TotpFactorRecord> {
     Ok(TotpFactorRecord {
         id: get(row, "id")?,
         user_type: get(row, "user_type")?,
@@ -634,7 +634,7 @@ fn factor_from(row: &AnyRow) -> SpJwtResult<TotpFactorRecord> {
     })
 }
 
-fn recovery_from(row: &AnyRow) -> SpJwtResult<TotpRecoveryRecord> {
+fn recovery_from(row: &Row) -> SpJwtResult<TotpRecoveryRecord> {
     Ok(TotpRecoveryRecord {
         id: get(row, "id")?,
         factor_id: get(row, "factor_id")?,

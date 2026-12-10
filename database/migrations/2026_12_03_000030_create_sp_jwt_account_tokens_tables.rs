@@ -3,9 +3,9 @@
 //! `2026_06_11_000003_create_sp_jwt_account_security_tables.php`. `user_id` is string(64), as in
 //! the token tables.
 
-use laravel::db::AnyTransaction;
+use laravel::db::Transaction;
 
-pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
+pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
     if !tx
         .schema()
         .has_table("sp_jwt_email_verification_tokens")

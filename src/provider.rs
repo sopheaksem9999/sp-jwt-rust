@@ -697,9 +697,20 @@ impl ServiceProvider for SpJwtRustServiceProvider {
         // The package's migrations, run by `migrate` with the host's.
         laravel::db::migrations!(fn migrations = "database/migrations");
         let package_migrations = migrations();
-        app.instance(crate::console::PackageMigrations(
-            package_migrations.by_name().keys().copied().collect(),
-        ));
+        app.instance(crate::console::PackageMigrations(vec![
+            "2026_12_03_000001_create_sp_jwt_access_tokens_table",
+            "2026_12_03_000002_create_sp_jwt_refresh_tokens_table",
+            "2026_12_03_000010_create_sp_jwt_mfa_tables",
+            "2026_12_03_000011_create_sp_jwt_totp_tables",
+            "2026_12_03_000020_create_sp_jwt_first_factor_otp_codes_table",
+            "2026_12_03_000030_create_sp_jwt_account_tokens_tables",
+            "2026_12_03_000031_create_sp_jwt_api_keys_table",
+            "2026_12_03_000040_create_sp_jwt_devices_tables",
+            "2026_12_03_000050_create_sp_oauth_tables",
+            "2026_12_03_000051_add_sp_oauth_family_columns",
+            "2026_12_03_000052_add_sp_oauth_device_pending_index",
+            "2026_12_03_000060_create_sp_jwt_external_identities_table",
+        ]));
         app.migrations().add(package_migrations);
 
         let config = app.config().section::<SpJwtConfig>().clone();

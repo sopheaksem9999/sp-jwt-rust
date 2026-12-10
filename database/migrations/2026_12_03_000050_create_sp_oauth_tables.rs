@@ -8,16 +8,16 @@
 //! only when it is missing, so the migration is safe to run against a database the PHP package
 //! already migrated; `..._000051` adds the Rust-only columns to either.
 
-use laravel::db::{AnyTransaction, Driver};
+use laravel::db::{Transaction, Driver};
 
 /// On MySQL/MariaDB the identifiers the store compares exactly (token public ids, the subject of
 /// a consent) are byte-compared by the unique indexes too, so `Abc` and `abc` are two values.
 /// The other databases already compare text exactly.
-fn binary(tx: &AnyTransaction<'_>) -> Option<&'static str> {
+fn binary(tx: &Transaction<'_>) -> Option<&'static str> {
     matches!(tx.driver(), Driver::MySql | Driver::MariaDb).then_some("utf8mb4_bin")
 }
 
-pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
+pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
     let bin = binary(tx);
     if !tx.schema().has_table("sp_oauth_clients").await? {
         tx.schema()

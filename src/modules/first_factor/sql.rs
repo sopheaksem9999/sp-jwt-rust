@@ -7,8 +7,8 @@
 //! expires_at > ?`). Database errors become a fixed `SpJwtError::Store` text: never the SQL, a
 //! parameter or a driver message.
 
-use laravel::db::sqlx::AssertSqlSafe;
-use laravel::db::{AnyQuery, AnyRow};
+use laravel::db::AssertSqlSafe;
+use laravel::db::{Query, Row};
 use uuid::Uuid;
 
 use super::{FirstFactorOtpRecord, FirstFactorOtpStore};
@@ -48,7 +48,7 @@ fn sql(text: String) -> AssertSqlSafe<String> {
     AssertSqlSafe(text)
 }
 
-fn small_from(row: &AnyRow, column: &str) -> SpJwtResult<u16> {
+fn small_from(row: &Row, column: &str) -> SpJwtResult<u16> {
     u16::try_from(get::<i64>(row, column)?).map_err(|_| row_error())
 }
 
@@ -158,7 +158,7 @@ impl SqlFirstFactorOtpStore {
     }
 }
 
-fn record_from(row: &AnyRow) -> SpJwtResult<FirstFactorOtpRecord> {
+fn record_from(row: &Row) -> SpJwtResult<FirstFactorOtpRecord> {
     Ok(FirstFactorOtpRecord {
         id: get(row, "id")?,
         channel: get(row, "channel")?,
@@ -177,7 +177,7 @@ fn record_from(row: &AnyRow) -> SpJwtResult<FirstFactorOtpRecord> {
     })
 }
 
-fn bind_record<'q>(query: AnyQuery<'q>, r: &FirstFactorOtpRecord) -> SpJwtResult<AnyQuery<'q>> {
+fn bind_record<'q>(query: Query<'q>, r: &FirstFactorOtpRecord) -> SpJwtResult<Query<'q>> {
     Ok(query
         .bind(r.id)
         .bind(r.channel.as_str())

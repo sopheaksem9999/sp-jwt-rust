@@ -73,7 +73,7 @@ impl PruneSql {
     }
 }
 
-fn count(row: Option<laravel::db::AnyRow>) -> SpJwtResult<u64> {
+fn count(row: Option<laravel::db::Row>) -> SpJwtResult<u64> {
     let row = row.ok_or_else(query_error)?;
     let n: i64 = get(&row, "n")?;
     u64::try_from(n).map_err(|_| query_error())

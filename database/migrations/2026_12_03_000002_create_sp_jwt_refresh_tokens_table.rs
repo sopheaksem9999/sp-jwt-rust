@@ -2,9 +2,9 @@
 //! `2026_06_11_000002_create_sp_jwt_refresh_tokens_table.php` (see the access tokens migration
 //! for the `user_id` / `user_type` rulings).
 
-use laravel::db::AnyTransaction;
+use laravel::db::Transaction;
 
-pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
+pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
     if tx.schema().has_table("sp_jwt_refresh_tokens").await? {
         return Ok(());
     }

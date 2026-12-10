@@ -9,7 +9,7 @@
 
 use std::collections::HashSet;
 
-use laravel::db::sqlx::AssertSqlSafe;
+use laravel::db::AssertSqlSafe;
 use tokio::sync::OnceCell;
 
 use std::sync::Arc;

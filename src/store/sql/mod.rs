@@ -28,8 +28,8 @@ pub(crate) use self::rows::ts;
 #[allow(unused_imports)]
 pub(crate) use self::rows::{get, json_map, json_strings, opt_ts, read_ts, required_ts};
 
-use laravel::db::AnyConnection;
-use laravel::db::sqlx::AssertSqlSafe;
+use laravel::db::Connection;
+use laravel::db::AssertSqlSafe;
 use uuid::Uuid;
 
 pub use device::{DeleteSql, DeviceSql};
@@ -169,7 +169,7 @@ impl SqlTokenStore {
         RotateSql::render(dialect)
     }
 
-    fn conn(&self) -> SpJwtResult<(AnyConnection, Dialect)> {
+    fn conn(&self) -> SpJwtResult<(Connection, Dialect)> {
         #[allow(unused_mut)]
         let (connection, mut dialect) = connect(self.connection.as_deref())?;
         #[cfg(feature = "testing")]
@@ -181,7 +181,7 @@ impl SqlTokenStore {
 }
 
 /// The named (or default) connection and its dialect. Shared by the SQL stores of the modules.
-pub(crate) fn connect(name: Option<&str>) -> SpJwtResult<(AnyConnection, Dialect)> {
+pub(crate) fn connect(name: Option<&str>) -> SpJwtResult<(Connection, Dialect)> {
     let connection = match name {
         Some(name) => laravel::db::connection(name),
         None => laravel::db::default_connection(),

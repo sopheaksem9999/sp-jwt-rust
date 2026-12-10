@@ -4,10 +4,10 @@
 //! `exchange_subject_clients` on clients (PHP `2026_11_30_000002`, for a database migrated
 //! before it). Idempotent: a column that exists is left alone, so a re-run changes nothing.
 
-use laravel::db::AnyTransaction;
+use laravel::db::Transaction;
 
 async fn add_uuid(
-    tx: &mut AnyTransaction<'_>,
+    tx: &mut Transaction<'_>,
     table: &'static str,
     column: &'static str,
     index: &'static str,
@@ -23,7 +23,7 @@ async fn add_uuid(
         .await
 }
 
-pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
+pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
     add_uuid(
         tx,
         "sp_oauth_access_tokens",

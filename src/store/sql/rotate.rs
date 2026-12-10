@@ -15,7 +15,7 @@
 
 use std::fmt;
 
-use laravel::db::AnyConnection;
+use laravel::db::Connection;
 use uuid::Uuid;
 
 use super::dialect::Dialect;
@@ -109,7 +109,7 @@ pub(crate) fn recover(error: &laravel::Error) -> SpJwtError {
 }
 
 pub(super) async fn rotate(
-    conn: &AnyConnection,
+    conn: &Connection,
     dialect: Dialect,
     pg: &PgSchema,
     old_id: Uuid,
@@ -123,7 +123,7 @@ pub(super) async fn rotate(
         .transaction_with_attempts(3, async |tx| {
             if let Some(lock) = &sql.lock {
                 let Some(row) = tx
-                    .query(laravel::db::sqlx::AssertSqlSafe(lock.clone()))
+                    .query(laravel::db::AssertSqlSafe(lock.clone()))
                     .bind(old_id)
                     .select_one()
                     .await?
@@ -136,19 +136,19 @@ pub(super) async fn rotate(
                 }
             }
             bind_access(
-                tx.query(laravel::db::sqlx::AssertSqlSafe(sql.insert_access.clone())),
+                tx.query(laravel::db::AssertSqlSafe(sql.insert_access.clone())),
                 &next.access,
             )?
             .statement()
             .await?;
             bind_refresh(
-                tx.query(laravel::db::sqlx::AssertSqlSafe(sql.insert_refresh.clone())),
+                tx.query(laravel::db::AssertSqlSafe(sql.insert_refresh.clone())),
                 &next.refresh,
             )?
             .statement()
             .await?;
             let consumed = tx
-                .query(laravel::db::sqlx::AssertSqlSafe(sql.consume_old.clone()))
+                .query(laravel::db::AssertSqlSafe(sql.consume_old.clone()))
                 .bind(at)
                 .bind(next.refresh.id)
                 .bind(at)
@@ -158,7 +158,7 @@ pub(super) async fn rotate(
             if consumed != 1 {
                 return Err(Abort::Lost.into());
             }
-            tx.query(laravel::db::sqlx::AssertSqlSafe(
+            tx.query(laravel::db::AssertSqlSafe(
                 sql.revoke_old_access.clone(),
             ))
             .bind(at)
@@ -167,7 +167,7 @@ pub(super) async fn rotate(
             .update()
             .await?;
             let row = tx
-                .query(laravel::db::sqlx::AssertSqlSafe(sql.select_old.clone()))
+                .query(laravel::db::AssertSqlSafe(sql.select_old.clone()))
                 .bind(old_id)
                 .select_one()
                 .await?
@@ -194,7 +194,7 @@ pub(super) async fn rotate(
                 // The transaction rolled back (the rows this caller inserted are gone); say
                 // what the row looks like now.
                 let row = conn
-                    .query(laravel::db::sqlx::AssertSqlSafe(sql.select_old.clone()))
+                    .query(laravel::db::AssertSqlSafe(sql.select_old.clone()))
                     .bind(old_id)
                     .select_one()
                     .await

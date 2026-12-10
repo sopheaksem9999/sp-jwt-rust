@@ -8,8 +8,8 @@
 //! whose default collation is case-insensitive). Database errors become a fixed
 //! `SpJwtError::Store` text.
 
-use laravel::db::sqlx::AssertSqlSafe;
-use laravel::db::{AnyConnection, AnyQuery, AnyRow, Value};
+use laravel::db::AssertSqlSafe;
+use laravel::db::{Connection, Query, Row, Value};
 use uuid::Uuid;
 
 use super::{DeviceRecord, DeviceStore};
@@ -228,7 +228,7 @@ impl SqlDeviceStore {
         DeviceSqlText::render(dialect)
     }
 
-    fn conn(&self) -> SpJwtResult<(AnyConnection, Dialect)> {
+    fn conn(&self) -> SpJwtResult<(Connection, Dialect)> {
         #[allow(unused_mut)]
         let (connection, mut dialect) = connect(self.connection.as_deref())?;
         #[cfg(feature = "testing")]
@@ -244,7 +244,7 @@ fn uuid_of(id: &str) -> Option<Uuid> {
     Uuid::parse_str(id).ok().filter(|u| u.to_string() == id)
 }
 
-fn record_from(row: &AnyRow) -> SpJwtResult<DeviceRecord> {
+fn record_from(row: &Row) -> SpJwtResult<DeviceRecord> {
     Ok(DeviceRecord {
         id: get::<Uuid>(row, "id")?.to_string(),
         public_id: get(row, "public_id")?,
@@ -261,7 +261,7 @@ fn record_from(row: &AnyRow) -> SpJwtResult<DeviceRecord> {
     })
 }
 
-fn bind_record<'q>(query: AnyQuery<'q>, id: Uuid, r: &DeviceRecord) -> SpJwtResult<AnyQuery<'q>> {
+fn bind_record<'q>(query: Query<'q>, id: Uuid, r: &DeviceRecord) -> SpJwtResult<Query<'q>> {
     Ok(query
         .bind(id)
         .bind(r.public_id)

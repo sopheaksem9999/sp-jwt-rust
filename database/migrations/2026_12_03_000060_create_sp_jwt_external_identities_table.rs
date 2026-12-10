@@ -6,16 +6,16 @@
 //! so the migration is safe to run against a database the PHP package already migrated (that
 //! table is left exactly as it is).
 
-use laravel::db::{AnyTransaction, Driver};
+use laravel::db::{Transaction, Driver};
 
 /// On MySQL/MariaDB the identifiers the store compares exactly (the provider, the provider's
 /// user id, the linked user) are byte-compared by the unique index too, so `Abc` and `abc` are
 /// two identities. The other databases already compare text exactly.
-fn binary(tx: &AnyTransaction<'_>) -> Option<&'static str> {
+fn binary(tx: &Transaction<'_>) -> Option<&'static str> {
     matches!(tx.driver(), Driver::MySql | Driver::MariaDb).then_some("utf8mb4_bin")
 }
 
-pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
+pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
     if tx.schema().has_table("sp_jwt_external_identities").await? {
         return Ok(());
     }

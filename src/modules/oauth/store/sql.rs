@@ -19,8 +19,8 @@
 
 use std::fmt;
 
-use laravel::db::sqlx::AssertSqlSafe;
-use laravel::db::{AnyConnection, AnyQuery, AnyRow, Value};
+use laravel::db::AssertSqlSafe;
+use laravel::db::{Connection, Query, Row, Value};
 use serde_json::Value as Json;
 use uuid::Uuid;
 
@@ -560,7 +560,7 @@ impl SqlOAuthStore {
         OAuthSql::render(dialect)
     }
 
-    fn conn(&self) -> SpJwtResult<(AnyConnection, Dialect)> {
+    fn conn(&self) -> SpJwtResult<(Connection, Dialect)> {
         #[allow(unused_mut)]
         let (connection, mut dialect) = connect(self.connection.as_deref())?;
         #[cfg(feature = "testing")]
@@ -586,11 +586,11 @@ impl std::error::Error for Lost {}
 
 // ---- row mapping ----------------------------------------------------------------------
 
-fn opt_json(row: &AnyRow, column: &str) -> SpJwtResult<Json> {
+fn opt_json(row: &Row, column: &str) -> SpJwtResult<Json> {
     Ok(get::<Option<Json>>(row, column)?.unwrap_or(Json::Null))
 }
 
-fn client_from(row: &AnyRow) -> SpJwtResult<OAuthClientRecord> {
+fn client_from(row: &Row) -> SpJwtResult<OAuthClientRecord> {
     let exchange = match opt_json(row, "exchange_subject_clients")? {
         Json::Null => Vec::new(),
         other => serde_json::from_value::<Vec<Uuid>>(other).map_err(|_| row_error())?,
@@ -614,11 +614,11 @@ fn client_from(row: &AnyRow) -> SpJwtResult<OAuthClientRecord> {
     })
 }
 
-fn expires(row: &AnyRow) -> SpJwtResult<i64> {
+fn expires(row: &Row) -> SpJwtResult<i64> {
     read_ts(row, "expires_at")?.ok_or_else(row_error)
 }
 
-fn access_from(row: &AnyRow) -> SpJwtResult<OAuthAccessRecord> {
+fn access_from(row: &Row) -> SpJwtResult<OAuthAccessRecord> {
     Ok(OAuthAccessRecord {
         id: get(row, "id")?,
         client_id: get(row, "client_id")?,
@@ -638,7 +638,7 @@ fn access_from(row: &AnyRow) -> SpJwtResult<OAuthAccessRecord> {
     })
 }
 
-fn refresh_from(row: &AnyRow) -> SpJwtResult<OAuthRefreshRecord> {
+fn refresh_from(row: &Row) -> SpJwtResult<OAuthRefreshRecord> {
     Ok(OAuthRefreshRecord {
         id: get(row, "id")?,
         access_token_id: get(row, "access_token_id")?,
@@ -658,7 +658,7 @@ fn refresh_from(row: &AnyRow) -> SpJwtResult<OAuthRefreshRecord> {
     })
 }
 
-fn code_from(row: &AnyRow) -> SpJwtResult<OAuthCodeRecord> {
+fn code_from(row: &Row) -> SpJwtResult<OAuthCodeRecord> {
     Ok(OAuthCodeRecord {
         id: get(row, "id")?,
         client_id: get(row, "client_id")?,
@@ -677,7 +677,7 @@ fn code_from(row: &AnyRow) -> SpJwtResult<OAuthCodeRecord> {
     })
 }
 
-fn consent_from(row: &AnyRow) -> SpJwtResult<OAuthConsentRecord> {
+fn consent_from(row: &Row) -> SpJwtResult<OAuthConsentRecord> {
     Ok(OAuthConsentRecord {
         id: get(row, "id")?,
         client_id: get(row, "client_id")?,
@@ -688,7 +688,7 @@ fn consent_from(row: &AnyRow) -> SpJwtResult<OAuthConsentRecord> {
     })
 }
 
-fn device_from(row: &AnyRow) -> SpJwtResult<OAuthDeviceCodeRecord> {
+fn device_from(row: &Row) -> SpJwtResult<OAuthDeviceCodeRecord> {
     let status: String = get(row, "status")?;
     Ok(OAuthDeviceCodeRecord {
         id: get(row, "id")?,
@@ -712,7 +712,7 @@ fn device_from(row: &AnyRow) -> SpJwtResult<OAuthDeviceCodeRecord> {
 
 // ---- binding --------------------------------------------------------------------------
 
-fn bind_client<'q>(q: AnyQuery<'q>, r: &OAuthClientRecord) -> SpJwtResult<AnyQuery<'q>> {
+fn bind_client<'q>(q: Query<'q>, r: &OAuthClientRecord) -> SpJwtResult<Query<'q>> {
     let exchange: Vec<String> = r
         .exchange_subject_clients
         .iter()
@@ -736,7 +736,7 @@ fn bind_client<'q>(q: AnyQuery<'q>, r: &OAuthClientRecord) -> SpJwtResult<AnyQue
         .bind(ts(r.created_at)?))
 }
 
-fn bind_access<'q>(q: AnyQuery<'q>, r: &OAuthAccessRecord) -> SpJwtResult<AnyQuery<'q>> {
+fn bind_access<'q>(q: Query<'q>, r: &OAuthAccessRecord) -> SpJwtResult<Query<'q>> {
     Ok(q.bind(r.id)
         .bind(r.client_id)
         .bind(r.user_type.as_deref())
@@ -755,7 +755,7 @@ fn bind_access<'q>(q: AnyQuery<'q>, r: &OAuthAccessRecord) -> SpJwtResult<AnyQue
         .bind(ts(r.created_at)?))
 }
 
-fn bind_refresh<'q>(q: AnyQuery<'q>, r: &OAuthRefreshRecord) -> SpJwtResult<AnyQuery<'q>> {
+fn bind_refresh<'q>(q: Query<'q>, r: &OAuthRefreshRecord) -> SpJwtResult<Query<'q>> {
     Ok(q.bind(r.id)
         .bind(r.access_token_id)
         .bind(r.client_id)
@@ -774,7 +774,7 @@ fn bind_refresh<'q>(q: AnyQuery<'q>, r: &OAuthRefreshRecord) -> SpJwtResult<AnyQ
         .bind(ts(r.created_at)?))
 }
 
-fn bind_code<'q>(q: AnyQuery<'q>, r: &OAuthCodeRecord) -> SpJwtResult<AnyQuery<'q>> {
+fn bind_code<'q>(q: Query<'q>, r: &OAuthCodeRecord) -> SpJwtResult<Query<'q>> {
     Ok(q.bind(r.id)
         .bind(r.client_id)
         .bind(r.user_type.as_str())
@@ -791,7 +791,7 @@ fn bind_code<'q>(q: AnyQuery<'q>, r: &OAuthCodeRecord) -> SpJwtResult<AnyQuery<'
         .bind(ts(r.expires_at)?))
 }
 
-fn bind_consent<'q>(q: AnyQuery<'q>, r: &OAuthConsentRecord) -> SpJwtResult<AnyQuery<'q>> {
+fn bind_consent<'q>(q: Query<'q>, r: &OAuthConsentRecord) -> SpJwtResult<Query<'q>> {
     Ok(q.bind(r.id)
         .bind(r.client_id)
         .bind(r.user_type.as_str())
@@ -800,7 +800,7 @@ fn bind_consent<'q>(q: AnyQuery<'q>, r: &OAuthConsentRecord) -> SpJwtResult<AnyQ
         .bind(opt_ts(r.revoked_at)?))
 }
 
-fn bind_device<'q>(q: AnyQuery<'q>, r: &OAuthDeviceCodeRecord) -> SpJwtResult<AnyQuery<'q>> {
+fn bind_device<'q>(q: Query<'q>, r: &OAuthDeviceCodeRecord) -> SpJwtResult<Query<'q>> {
     Ok(q.bind(r.id)
         .bind(r.client_id)
         .bind(r.device_public_id.as_str())
@@ -823,9 +823,9 @@ fn bind_device<'q>(q: AnyQuery<'q>, r: &OAuthDeviceCodeRecord) -> SpJwtResult<An
 
 /// Runs a conditional single-row update and says whether it won.
 async fn won(
-    conn: &AnyConnection,
+    conn: &Connection,
     text: String,
-    binds: impl FnOnce(AnyQuery<'_>) -> AnyQuery<'_>,
+    binds: impl FnOnce(Query<'_>) -> Query<'_>,
 ) -> SpJwtResult<bool> {
     let changed = binds(conn.query(sql(text)))
         .update()
@@ -834,7 +834,7 @@ async fn won(
     Ok(changed == 1)
 }
 
-async fn exists(conn: &AnyConnection, text: &str, public_id: &str) -> SpJwtResult<bool> {
+async fn exists(conn: &Connection, text: &str, public_id: &str) -> SpJwtResult<bool> {
     Ok(conn
         .query(sql(text.to_owned()))
         .bind(public_id)
@@ -849,9 +849,9 @@ fn chunk_size(chunk: u32) -> usize {
 }
 
 async fn count(
-    conn: &AnyConnection,
+    conn: &Connection,
     text: String,
-    binds: impl FnOnce(AnyQuery<'_>) -> AnyQuery<'_>,
+    binds: impl FnOnce(Query<'_>) -> Query<'_>,
 ) -> SpJwtResult<u64> {
     let row = binds(conn.query(sql(text)))
         .select_one()
@@ -864,12 +864,12 @@ async fn count(
 
 /// Deletes the rows `select_ids` names, `chunk` at a time, until none are left.
 async fn delete_stale(
-    conn: &AnyConnection,
+    conn: &Connection,
     d: Dialect,
     table: &str,
     select_ids: &str,
     chunk: u32,
-    binds: impl Fn(AnyQuery<'_>) -> AnyQuery<'_>,
+    binds: impl Fn(Query<'_>) -> Query<'_>,
 ) -> SpJwtResult<u64> {
     let limit = chunk_size(chunk);
     let mut deleted = 0u64;

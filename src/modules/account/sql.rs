@@ -9,8 +9,8 @@
 //! same transaction. Database errors become a fixed `SpJwtError::Store` text: never the SQL, a
 //! parameter or a driver message.
 
-use laravel::db::sqlx::AssertSqlSafe;
-use laravel::db::{AnyQuery, AnyRow, Value};
+use laravel::db::AssertSqlSafe;
+use laravel::db::{Query, Row, Value};
 use serde_json::Value as Json;
 use uuid::Uuid;
 
@@ -68,11 +68,11 @@ fn sql(text: String) -> AssertSqlSafe<String> {
     AssertSqlSafe(text)
 }
 
-fn small_from(row: &AnyRow, column: &str) -> SpJwtResult<u16> {
+fn small_from(row: &Row, column: &str) -> SpJwtResult<u16> {
     u16::try_from(get::<i64>(row, column)?).map_err(|_| row_error())
 }
 
-fn metadata_from(row: &AnyRow) -> SpJwtResult<Json> {
+fn metadata_from(row: &Row) -> SpJwtResult<Json> {
     Ok(get::<Option<Json>>(row, "metadata")?.unwrap_or(Json::Null))
 }
 
@@ -195,7 +195,7 @@ impl SqlAccountTokenStore {
     }
 }
 
-fn email_from(row: &AnyRow) -> SpJwtResult<EmailVerificationRecord> {
+fn email_from(row: &Row) -> SpJwtResult<EmailVerificationRecord> {
     Ok(EmailVerificationRecord {
         id: get(row, "id")?,
         user_type: get(row, "user_type")?,
@@ -212,7 +212,7 @@ fn email_from(row: &AnyRow) -> SpJwtResult<EmailVerificationRecord> {
     })
 }
 
-fn reset_from(row: &AnyRow) -> SpJwtResult<PasswordResetRecord> {
+fn reset_from(row: &Row) -> SpJwtResult<PasswordResetRecord> {
     Ok(PasswordResetRecord {
         id: get(row, "id")?,
         user_type: get(row, "user_type")?,
@@ -231,7 +231,7 @@ fn reset_from(row: &AnyRow) -> SpJwtResult<PasswordResetRecord> {
     })
 }
 
-fn bind_email<'q>(query: AnyQuery<'q>, r: &EmailVerificationRecord) -> SpJwtResult<AnyQuery<'q>> {
+fn bind_email<'q>(query: Query<'q>, r: &EmailVerificationRecord) -> SpJwtResult<Query<'q>> {
     Ok(query
         .bind(r.id)
         .bind(r.user_type.as_str())
@@ -248,7 +248,7 @@ fn bind_email<'q>(query: AnyQuery<'q>, r: &EmailVerificationRecord) -> SpJwtResu
         .bind(ts(r.created_at)?))
 }
 
-fn bind_reset<'q>(query: AnyQuery<'q>, r: &PasswordResetRecord) -> SpJwtResult<AnyQuery<'q>> {
+fn bind_reset<'q>(query: Query<'q>, r: &PasswordResetRecord) -> SpJwtResult<Query<'q>> {
     Ok(query
         .bind(r.id)
         .bind(r.user_type.as_str())

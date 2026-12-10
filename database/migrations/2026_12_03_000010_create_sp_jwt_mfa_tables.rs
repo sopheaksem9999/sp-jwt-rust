@@ -3,9 +3,9 @@
 //! password tables of that migration belong to the account module). `user_id` is string(64), as
 //! in the token tables.
 
-use laravel::db::AnyTransaction;
+use laravel::db::Transaction;
 
-pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
+pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
     if !tx.schema().has_table("sp_jwt_mfa_challenges").await? {
         tx.schema()
             .create("sp_jwt_mfa_challenges", |table| {

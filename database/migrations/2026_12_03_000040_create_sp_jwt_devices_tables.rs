@@ -2,9 +2,9 @@
 //! `2026_10_26_000002_create_sp_jwt_devices_tables.php`. Ruling: Rust-created rows use uuid keys
 //! (`id` is also the device token's `user_id` string); an integer-keyed PHP table is not read.
 
-use laravel::db::AnyTransaction;
+use laravel::db::Transaction;
 
-pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
+pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
     if !tx.schema().has_table("sp_jwt_devices").await? {
         tx.schema()
             .create("sp_jwt_devices", |table| {

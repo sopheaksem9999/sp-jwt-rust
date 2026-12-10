@@ -3,9 +3,9 @@
 //! switches integer/uuid by `id_type`; a Rust host stores the subject id as text), and
 //! `user_type` holds the stable subject type string.
 
-use laravel::db::AnyTransaction;
+use laravel::db::Transaction;
 
-pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
+pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
     if tx.schema().has_table("sp_jwt_access_tokens").await? {
         return Ok(());
     }

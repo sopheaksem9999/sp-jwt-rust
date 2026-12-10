@@ -2,9 +2,9 @@
 //! Rust-only; the device table itself comes from `..._000050` or from the PHP package, and a
 //! database that already has the index is left alone, so a re-run changes nothing.
 
-use laravel::db::AnyTransaction;
+use laravel::db::Transaction;
 
-pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
+pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
     if tx.schema().has_table("sp_oauth_device_codes").await?
         && !tx
             .schema()

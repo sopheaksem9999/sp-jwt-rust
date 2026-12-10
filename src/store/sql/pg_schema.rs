@@ -10,8 +10,8 @@
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 
-use laravel::db::sqlx::AssertSqlSafe;
-use laravel::db::{AnyConnection, Driver};
+use laravel::db::AssertSqlSafe;
+use laravel::db::{Connection, Driver};
 use tokio::sync::OnceCell;
 
 use super::dialect::Dialect;
@@ -68,7 +68,7 @@ impl PgSchema {
         Self { tables }
     }
 
-    pub(crate) async fn load(conn: &AnyConnection) -> SpJwtResult<Self> {
+    pub(crate) async fn load(conn: &Connection) -> SpJwtResult<Self> {
         let rows = conn
             .query(AssertSqlSafe(
                 "SELECT table_name::text AS table_name, column_name::text AS column_name, udt_name::text AS udt_name \
@@ -149,7 +149,7 @@ impl PgSchemaCache {
         Self::default()
     }
 
-    pub(crate) async fn get(&self, conn: &AnyConnection, d: Dialect) -> SpJwtResult<&PgSchema> {
+    pub(crate) async fn get(&self, conn: &Connection, d: Dialect) -> SpJwtResult<&PgSchema> {
         if d != Dialect::Postgres || conn.driver() != Driver::Postgres {
             return Ok(PgSchema::empty());
         }

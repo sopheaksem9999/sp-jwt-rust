@@ -1,7 +1,7 @@
 //! Column lists, statements and row mapping of the two token tables. Every value is bound;
 //! the only text spliced into SQL is the constant table and column names below.
 
-use laravel::db::{AnyQuery, AnyRow, Value};
+use laravel::db::{Query, Row, Value};
 use laravel::time::Timestamp;
 use laravel::time::civil::DateTime;
 use laravel::time::tz::TimeZone;
@@ -115,20 +115,20 @@ pub(crate) fn opt_ts(seconds: Option<i64>) -> SpJwtResult<Option<DateTime>> {
     seconds.map(ts).transpose()
 }
 
-pub(crate) fn read_ts(row: &AnyRow, column: &str) -> SpJwtResult<Option<i64>> {
+pub(crate) fn read_ts(row: &Row, column: &str) -> SpJwtResult<Option<i64>> {
     let value: Option<Timestamp> = row.try_get(column).map_err(|_| store_error())?;
     Ok(value.map(|t| t.as_second()))
 }
 
-pub(crate) fn required_ts(row: &AnyRow, column: &str) -> SpJwtResult<i64> {
+pub(crate) fn required_ts(row: &Row, column: &str) -> SpJwtResult<i64> {
     read_ts(row, column)?.ok_or_else(store_error)
 }
 
-pub(crate) fn get<T: laravel::db::Decode>(row: &AnyRow, column: &str) -> SpJwtResult<T> {
+pub(crate) fn get<T: laravel::db::Decode>(row: &Row, column: &str) -> SpJwtResult<T> {
     row.try_get(column).map_err(|_| store_error())
 }
 
-pub(crate) fn json_map(row: &AnyRow, column: &str) -> SpJwtResult<Map<String, Json>> {
+pub(crate) fn json_map(row: &Row, column: &str) -> SpJwtResult<Map<String, Json>> {
     match get::<Json>(row, column)? {
         Json::Object(map) => Ok(map),
         // PHP-written rows may hold a JSON null; read it as empty.
@@ -137,7 +137,7 @@ pub(crate) fn json_map(row: &AnyRow, column: &str) -> SpJwtResult<Map<String, Js
     }
 }
 
-pub(crate) fn json_strings(row: &AnyRow, column: &str) -> SpJwtResult<Vec<String>> {
+pub(crate) fn json_strings(row: &Row, column: &str) -> SpJwtResult<Vec<String>> {
     match get::<Json>(row, column)? {
         // PHP-written rows may hold a JSON null; read it as empty.
         Json::Null => Ok(Vec::new()),
@@ -145,7 +145,7 @@ pub(crate) fn json_strings(row: &AnyRow, column: &str) -> SpJwtResult<Vec<String
     }
 }
 
-pub(super) fn access_from_row(row: &AnyRow) -> SpJwtResult<AccessTokenRecord> {
+pub(super) fn access_from_row(row: &Row) -> SpJwtResult<AccessTokenRecord> {
     Ok(AccessTokenRecord {
         id: get(row, "id")?,
         user_type: get(row, "user_type")?,
@@ -169,7 +169,7 @@ pub(super) fn access_from_row(row: &AnyRow) -> SpJwtResult<AccessTokenRecord> {
     })
 }
 
-pub(super) fn refresh_from_row(row: &AnyRow) -> SpJwtResult<RefreshTokenRecord> {
+pub(super) fn refresh_from_row(row: &Row) -> SpJwtResult<RefreshTokenRecord> {
     Ok(RefreshTokenRecord {
         id: get(row, "id")?,
         access_token_id: get(row, "access_token_id")?,
@@ -189,9 +189,9 @@ pub(super) fn refresh_from_row(row: &AnyRow) -> SpJwtResult<RefreshTokenRecord> 
 
 /// Binds an access row in the order of [`insert_access`].
 pub(super) fn bind_access<'q>(
-    query: AnyQuery<'q>,
+    query: Query<'q>,
     r: &AccessTokenRecord,
-) -> SpJwtResult<AnyQuery<'q>> {
+) -> SpJwtResult<Query<'q>> {
     Ok(query
         .bind(r.id)
         .bind(r.user_type.as_str())
@@ -217,9 +217,9 @@ pub(super) fn bind_access<'q>(
 
 /// Binds a refresh row in the order of [`insert_refresh`].
 pub(super) fn bind_refresh<'q>(
-    query: AnyQuery<'q>,
+    query: Query<'q>,
     r: &RefreshTokenRecord,
-) -> SpJwtResult<AnyQuery<'q>> {
+) -> SpJwtResult<Query<'q>> {
     Ok(query
         .bind(r.id)
         .bind(r.access_token_id)

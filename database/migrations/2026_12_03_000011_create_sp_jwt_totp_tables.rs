@@ -2,9 +2,9 @@
 //! `2026_11_30_000001_create_sp_jwt_totp_tables.php`. Always created, and left empty unless
 //! `mfa.totp.enabled` is true. `user_id` is string(64), as in the token tables.
 
-use laravel::db::AnyTransaction;
+use laravel::db::Transaction;
 
-pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
+pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
     if !tx.schema().has_table("sp_jwt_totp_factors").await? {
         tx.schema()
             .create("sp_jwt_totp_factors", |table| {

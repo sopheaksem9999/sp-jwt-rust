@@ -13,7 +13,7 @@
 //! and leave a usable refresh token in a revoked session. SQLite has one writer: the transaction
 //! opens with a write statement, so the revoke runs entirely before or after a rotation.
 
-use laravel::db::AnyRow;
+use laravel::db::Row;
 use uuid::Uuid;
 
 use super::dialect::Dialect;
@@ -214,7 +214,7 @@ impl SessionSql {
     }
 }
 
-fn session_row(row: &AnyRow) -> SpJwtResult<SessionRow> {
+fn session_row(row: &Row) -> SpJwtResult<SessionRow> {
     Ok(SessionRow {
         session_id: get(row, "session_id")?,
         device_id: get(row, "device_id")?,

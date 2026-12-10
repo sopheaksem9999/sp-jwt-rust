@@ -1,9 +1,9 @@
 //! `sp_jwt_api_keys`: column and index parity with sp-jwt-auth
 //! `2026_06_11_000004_create_sp_jwt_api_keys_table.php`.
 
-use laravel::db::AnyTransaction;
+use laravel::db::Transaction;
 
-pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
+pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
     if tx.schema().has_table("sp_jwt_api_keys").await? {
         return Ok(());
     }
