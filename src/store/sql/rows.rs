@@ -188,10 +188,7 @@ pub(super) fn refresh_from_row(row: &Row) -> SpJwtResult<RefreshTokenRecord> {
 }
 
 /// Binds an access row in the order of [`insert_access`].
-pub(super) fn bind_access<'q>(
-    query: Query<'q>,
-    r: &AccessTokenRecord,
-) -> SpJwtResult<Query<'q>> {
+pub(super) fn bind_access<'q>(query: Query<'q>, r: &AccessTokenRecord) -> SpJwtResult<Query<'q>> {
     Ok(query
         .bind(r.id)
         .bind(r.user_type.as_str())
@@ -216,10 +213,7 @@ pub(super) fn bind_access<'q>(
 }
 
 /// Binds a refresh row in the order of [`insert_refresh`].
-pub(super) fn bind_refresh<'q>(
-    query: Query<'q>,
-    r: &RefreshTokenRecord,
-) -> SpJwtResult<Query<'q>> {
+pub(super) fn bind_refresh<'q>(query: Query<'q>, r: &RefreshTokenRecord) -> SpJwtResult<Query<'q>> {
     Ok(query
         .bind(r.id)
         .bind(r.access_token_id)

@@ -28,8 +28,8 @@ pub(crate) use self::rows::ts;
 #[allow(unused_imports)]
 pub(crate) use self::rows::{get, json_map, json_strings, opt_ts, read_ts, required_ts};
 
-use laravel::db::Connection;
 use laravel::db::AssertSqlSafe;
+use laravel::db::Connection;
 use uuid::Uuid;
 
 pub use device::{DeleteSql, DeviceSql};

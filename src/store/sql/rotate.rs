@@ -158,14 +158,12 @@ pub(super) async fn rotate(
             if consumed != 1 {
                 return Err(Abort::Lost.into());
             }
-            tx.query(laravel::db::AssertSqlSafe(
-                sql.revoke_old_access.clone(),
-            ))
-            .bind(at)
-            .bind(at)
-            .bind(old_id)
-            .update()
-            .await?;
+            tx.query(laravel::db::AssertSqlSafe(sql.revoke_old_access.clone()))
+                .bind(at)
+                .bind(at)
+                .bind(old_id)
+                .update()
+                .await?;
             let row = tx
                 .query(laravel::db::AssertSqlSafe(sql.select_old.clone()))
                 .bind(old_id)
