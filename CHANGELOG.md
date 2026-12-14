@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.1.1
+
 - SPAPI-164: console parity with PHP. `install`, `jwks`, `keys`, `mcp`, `prune`, `prune-devices`, `setup` and `validate` also answer to `sp-jwt-auth:<name>` (clap aliases; the boot check lets the bootstrap aliases run on an unconfigured host). New PHP flags accepted: `validate --fix` (no-op), `keys --no-write-env`, `setup --skip-migrations` and `--skip-auth-guard`. `agent`/`boost` unchanged (Laravel Boost is PHP-only). Parity table in `docs/differences-from-php.md`.
 - SPAPI-111: PostgreSQL SQL stores (`SqlTokenStore`, `SqlMfaStore`, `SqlTotpStore`, `SqlDeviceStore`, `SqlAccountTokenStore`, `SqlApiKeyStore`, `SqlExternalIdentityStore`, `SqlOAuthStore`) now introspect `information_schema.columns` once per store on PostgreSQL and cast bound parameters (`$n::uuid`, `$n::json`, `$n::jsonb`) to match PHP-created `uuid` `user_id`/`device_id` and `json` columns. `sp-jwt:validate` and `boot()` report incompatible PostgreSQL column types (such as `int8`) up front instead of failing on the first login. Added a live PostgreSQL test against the PHP UUID+JSON schema (`postgres_php_uuid_schema_issue_rotate_revoke_sessions_and_concurrent`) and documented PostgreSQL PHP schema compatibility in `docs/differences-from-php.md`.
 
