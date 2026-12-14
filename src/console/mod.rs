@@ -57,11 +57,14 @@ pub fn register_commands(commands: &mut Commands) {
 
 /// Verify the keys, hash keys, store and configuration (never prints a value).
 #[derive(clap::Parser)]
-#[command(name = "sp-jwt:validate")]
+#[command(name = "sp-jwt:validate", visible_alias = "sp-jwt-auth:validate")]
 pub(crate) struct Validate {
     /// Print `{"status","errors","warnings"}` as JSON.
     #[arg(long)]
     json: bool,
+    /// Accepted for PHP compatibility; a no-op (nothing is published or patched here).
+    #[arg(long)]
+    fix: bool,
 }
 
 #[laravel::console::command]
@@ -80,6 +83,11 @@ impl Validate {
             bound: &bound,
         })
         .await;
+        if self.fix && !self.json {
+            console.info(
+                "--fix: nothing to publish (migrations are embedded, configuration is SP_JWT_* variables) and no config/auth.php to patch; validating only.",
+            );
+        }
         print_report(console, &report, self.json);
         Ok(u8::from(!report.is_ok()))
     }

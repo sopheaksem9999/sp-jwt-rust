@@ -19,7 +19,7 @@ pub(super) const MAX_CHUNK: i64 = 10_000;
 
 /// Delete expired and revoked token rows (and, with `--oauth`, OAuth rows).
 #[derive(clap::Parser)]
-#[command(name = "sp-jwt:prune")]
+#[command(name = "sp-jwt:prune", visible_alias = "sp-jwt-auth:prune")]
 pub(crate) struct Prune {
     /// Delete rows that expired more than this many days ago (1..=36500).
     #[arg(long, default_value_t = 30, allow_negative_numbers = true)]

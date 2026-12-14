@@ -25,7 +25,7 @@ const HASH_KEY_ENV: &str = "SP_JWT_REFRESH_HASH_KEY";
 
 /// Install, check the hash key and the guard, then validate.
 #[derive(clap::Parser)]
-#[command(name = "sp-jwt:setup")]
+#[command(name = "sp-jwt:setup", visible_alias = "sp-jwt-auth:setup")]
 pub(crate) struct Setup {
     /// Also generate a signing key pair.
     #[arg(long)]
@@ -42,6 +42,12 @@ pub(crate) struct Setup {
     /// Add the missing key lines and the refresh hash key to `.env`.
     #[arg(long)]
     write_env: bool,
+    /// Do not list the package migrations (PHP flag: do not publish them).
+    #[arg(long)]
+    skip_migrations: bool,
+    /// Do not check the request guard (PHP flag: do not patch `config/auth.php`).
+    #[arg(long)]
+    skip_auth_guard: bool,
 }
 
 fn random_hex_key() -> String {
@@ -63,7 +69,9 @@ impl Setup {
         bound: Inject<BoundServices>,
         migrations: Inject<PackageMigrations>,
     ) -> laravel::Result<u8> {
-        report_migrations(console, &migrations);
+        if !self.skip_migrations {
+            report_migrations(console, &migrations);
+        }
         let mut cfg = services.config.clone();
 
         if self.keys {
@@ -140,7 +148,9 @@ impl Setup {
         // The request guard: the service is registered by the provider, but a route only uses
         // it through middleware, which a console command cannot inspect (laravel-rust has no
         // list of route middleware). Without an authenticator the guard authenticates nothing.
-        if services.authenticator.is_some() {
+        if self.skip_auth_guard {
+            // PHP: do not touch the guard configuration.
+        } else if services.authenticator.is_some() {
             console.line(format!(
                 "[ok] the request guard for the [{}] guard can authenticate (route wiring is the host's and cannot be inspected from the console)",
                 cfg.guard

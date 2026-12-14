@@ -9,7 +9,7 @@ use crate::signing::{JwksFormatter, SigningKeyRepository};
 
 /// Print the public JWKS as JSON.
 #[derive(clap::Parser)]
-#[command(name = "sp-jwt:jwks")]
+#[command(name = "sp-jwt:jwks", visible_alias = "sp-jwt-auth:jwks")]
 pub(crate) struct Jwks {
     /// Write the JSON to this file instead of printing it.
     #[arg(long)]

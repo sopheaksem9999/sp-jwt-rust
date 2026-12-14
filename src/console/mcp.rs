@@ -404,7 +404,7 @@ where
 
 /// Run the read-only MCP stdio server.
 #[derive(clap::Parser)]
-#[command(name = "sp-jwt:mcp")]
+#[command(name = "sp-jwt:mcp", visible_alias = "sp-jwt-auth:mcp")]
 pub(crate) struct Mcp {
     /// Who the server runs as (required): 1-128 characters, no whitespace or control character.
     #[arg(long)]

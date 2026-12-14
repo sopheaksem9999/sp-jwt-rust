@@ -10,7 +10,10 @@ use crate::provider::SpJwtServices;
 
 /// Delete inactive or long-revoked devices (and the tokens issued to the devices themselves).
 #[derive(clap::Parser)]
-#[command(name = "sp-jwt:prune-devices")]
+#[command(
+    name = "sp-jwt:prune-devices",
+    visible_alias = "sp-jwt-auth:prune-devices"
+)]
 pub(crate) struct PruneDevices {
     /// Delete devices inactive for more than this many days (default: devices.prune_inactive_days).
     #[arg(long, allow_negative_numbers = true)]

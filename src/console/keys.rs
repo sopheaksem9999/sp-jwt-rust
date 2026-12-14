@@ -23,7 +23,7 @@ use crate::signing::{SigningKeyRepository, SpAlgorithm, generate_pair, valid_kid
 
 /// Generate, rotate, retire or revoke a signing key.
 #[derive(clap::Parser)]
-#[command(name = "sp-jwt:keys")]
+#[command(name = "sp-jwt:keys", visible_alias = "sp-jwt-auth:keys")]
 pub(crate) struct Keys {
     /// Generate a new signing key pair.
     #[arg(long)]
@@ -58,6 +58,10 @@ pub(crate) struct Keys {
     /// Append the missing `SP_JWT_*` key lines to `.env` (never overwrites an existing value).
     #[arg(long)]
     write_env: bool,
+    /// Do not update `.env` (PHP flag; `.env` is untouched unless `--write-env` is given, and
+    /// this flag wins over it).
+    #[arg(long)]
+    no_write_env: bool,
     /// Print the private key to stdout, once (only in local/testing/dev/development).
     #[arg(long)]
     print_private_key: bool,
@@ -168,7 +172,7 @@ impl Keys {
             algorithm: self.algorithm.as_deref(),
             path: &self.path,
             pem: self.pem,
-            write_env: self.write_env,
+            write_env: self.write_env && !self.no_write_env,
             print_private_key: self.print_private_key,
         };
         Ok(

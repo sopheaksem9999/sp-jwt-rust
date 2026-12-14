@@ -13,7 +13,7 @@ use crate::signing::SigningKeyRepository;
 
 /// Show the package migrations and optionally generate signing keys.
 #[derive(clap::Parser)]
-#[command(name = "sp-jwt:install")]
+#[command(name = "sp-jwt:install", visible_alias = "sp-jwt-auth:install")]
 pub(crate) struct Install {
     /// Also generate a signing key pair.
     #[arg(long)]
