@@ -679,7 +679,59 @@ pub struct SpOauthServerConfig {
     pub token_exchange: SpOauthTokenExchangeConfig,
     #[env(with = read_oauth_device)]
     pub device: SpOauthDeviceConfig,
+    #[env(with = read_oauth_scopes)]
     pub scopes: Vec<String>,
+    /// Host consent URL for RFC 8414 metadata (`authorization_endpoint`).
+    #[env("SP_JWT_OAUTH_AUTHORIZATION_ENDPOINT")]
+    pub authorization_endpoint: Option<String>,
+    /// RFC 7591 Dynamic Client Registration (`POST /{prefix}/register`), opt-in.
+    #[env("SP_JWT_OAUTH_DCR_ENABLED", default = false)]
+    pub dcr_enabled: bool,
+    /// Optional host allowlist for DCR `redirect_uris`.
+    #[env(with = read_dcr_allowed_redirect_hosts)]
+    pub dcr_allowed_redirect_hosts: Vec<String>,
+    /// Scopes a dynamically registered client is capped to.
+    #[env(with = read_dcr_allowed_scopes)]
+    pub dcr_allowed_scopes: Vec<String>,
+    /// Maximum DCR requests per IP per window.
+    #[env("SP_JWT_OAUTH_DCR_RATE_LIMIT_MAX", default = 10)]
+    pub dcr_rate_limit_max: u32,
+    /// Window length in seconds for DCR IP rate limiting.
+    #[env("SP_JWT_OAUTH_DCR_RATE_LIMIT_WINDOW_SECONDS", default = 60)]
+    pub dcr_rate_limit_window_seconds: u64,
+    /// Require RFC 8707 `resource` parameter on `/authorize` and `/token`.
+    #[env("SP_JWT_OAUTH_REQUIRE_RESOURCE", default = false)]
+    pub require_resource: bool,
+    /// Allowed RFC 8707 `resource` URIs (empty = any canonical URI allowed).
+    #[env(with = read_allowed_resources)]
+    pub allowed_resources: Vec<String>,
+}
+
+fn read_csv(env: &Env, key: &str) -> Option<Vec<String>> {
+    let raw = env.get::<String>(key)?;
+    Some(
+        raw.split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .collect(),
+    )
+}
+
+fn read_oauth_scopes(env: &Env) -> Option<Vec<String>> {
+    read_csv(env, "SP_JWT_OAUTH_SCOPES")
+}
+
+fn read_dcr_allowed_redirect_hosts(env: &Env) -> Option<Vec<String>> {
+    read_csv(env, "SP_JWT_OAUTH_DCR_ALLOWED_REDIRECT_HOSTS")
+}
+
+fn read_dcr_allowed_scopes(env: &Env) -> Option<Vec<String>> {
+    read_csv(env, "SP_JWT_OAUTH_DCR_ALLOWED_SCOPES")
+}
+
+fn read_allowed_resources(env: &Env) -> Option<Vec<String>> {
+    read_csv(env, "SP_JWT_OAUTH_ALLOWED_RESOURCES")
 }
 
 fn read_oauth_exchange(env: &Env) -> Option<SpOauthTokenExchangeConfig> {

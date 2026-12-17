@@ -59,12 +59,14 @@ impl OAuthServerService {
             &OAuthScopeRepository::parse(req.get("scope"))?,
         )?;
         let claims = self.owner_claims(&client);
+        let resource = self.validate_resource(req.get("resource"))?;
         self.issue_access(IssueSpec {
             client: &client,
             user: None,
             grant_type: GRANT_CLIENT_CREDENTIALS,
             scopes,
             claims,
+            resource,
             family_id: None,
             not_after: None,
         })

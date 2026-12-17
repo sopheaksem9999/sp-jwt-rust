@@ -107,6 +107,7 @@ impl OAuthServerService {
                 grant_type: GRANT_TOKEN_EXCHANGE,
                 scopes,
                 claims,
+                resource: None,
                 family_id: None,
                 not_after: Some(subject.expires_at),
             })

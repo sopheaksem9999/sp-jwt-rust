@@ -714,6 +714,7 @@ impl ServiceProvider for SpJwtRustServiceProvider {
             "2026_12_03_000050_create_sp_oauth_tables",
             "2026_12_03_000051_add_sp_oauth_family_columns",
             "2026_12_03_000052_add_sp_oauth_device_pending_index",
+            "2026_12_17_000053_add_sp_oauth_resource_columns",
             "2026_12_03_000060_create_sp_jwt_external_identities_table",
         ]));
         app.migrations().add(package_migrations);

@@ -70,6 +70,7 @@ fn params(c: &Ctx, challenge: Option<&str>, method: Option<&str>) -> AuthorizePa
         state: Some("xyz".into()),
         code_challenge: challenge.map(Into::into),
         code_challenge_method: method.map(Into::into),
+        resource: None,
     }
 }
 

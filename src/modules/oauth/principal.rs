@@ -17,6 +17,7 @@ pub struct OAuthPrincipal {
     pub claims: Map<String, Value>,
     pub token_id: Uuid,
     pub expires_at: i64,
+    pub resource: Option<String>,
 }
 
 impl OAuthPrincipal {

@@ -58,6 +58,7 @@ pub struct AuthorizeParams {
     pub state: Option<String>,
     pub code_challenge: Option<String>,
     pub code_challenge_method: Option<String>,
+    pub resource: Option<String>,
 }
 
 /// A validated authorization request: what the consent screen is about.
@@ -70,6 +71,7 @@ pub struct OAuthAuthorizationRequest {
     pub code_challenge: Option<String>,
     /// `S256` or `plain` whenever there is a challenge.
     pub code_challenge_method: Option<String>,
+    pub resource: Option<String>,
 }
 
 /// Why an authorization request is refused, and where the answer goes. `Display` means show an
@@ -268,6 +270,9 @@ impl OAuthServerService {
             self.cfg.require_pkce_for_public_clients,
         )
         .map_err(&redirect)?;
+        let resource = self
+            .validate_resource(p.resource.as_deref())
+            .map_err(&redirect)?;
         Ok(OAuthAuthorizationRequest {
             client,
             redirect_uri,
@@ -275,6 +280,7 @@ impl OAuthServerService {
             state,
             code_challenge,
             code_challenge_method,
+            resource,
         })
     }
 
@@ -341,6 +347,7 @@ impl OAuthServerService {
                 claims: ctx.claims,
                 code_challenge: r.code_challenge.clone(),
                 code_challenge_method: r.code_challenge_method.clone(),
+                resource: r.resource.clone(),
                 family_id: None,
                 revoked_at: None,
                 expires_at,
@@ -472,6 +479,34 @@ impl OAuthServerService {
         let Ok(scopes) = scopes else {
             return Err(self.burn(row.id, OAuthError::InvalidScope).await);
         };
+        let req_resource = req.get("resource");
+        let resource = match (row.resource.as_deref(), req_resource) {
+            (Some(code_res), Some(req_res)) => {
+                let validated = match self.validate_resource(Some(req_res)) {
+                    Ok(Some(v)) => v,
+                    Ok(None) => return Err(self.burn(row.id, OAuthError::InvalidTarget).await),
+                    Err(e) => return Err(self.burn(row.id, e).await),
+                };
+                if validated != code_res {
+                    return Err(self.burn(row.id, OAuthError::InvalidTarget).await);
+                }
+                Some(validated)
+            }
+            (Some(code_res), None) => match self.validate_resource(Some(code_res)) {
+                Ok(res) => res,
+                Err(e) => return Err(self.burn(row.id, e).await),
+            },
+            (None, Some(req_res)) => match self.validate_resource(Some(req_res)) {
+                Ok(res) => res,
+                Err(e) => return Err(self.burn(row.id, e).await),
+            },
+            (None, None) => {
+                if self.cfg.require_resource {
+                    return Err(self.burn(row.id, OAuthError::InvalidTarget).await);
+                }
+                None
+            }
+        };
         let family = Uuid::new_v4();
         let won = self
             .grant_store
@@ -497,6 +532,7 @@ impl OAuthServerService {
                 grant_type: GRANT_AUTHORIZATION_CODE,
                 scopes,
                 claims: row.claims.clone(),
+                resource,
                 family_id: Some(family),
                 not_after: None,
             })

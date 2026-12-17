@@ -63,7 +63,7 @@ const CLIENT_COLUMNS: [&str; 15] = [
     "created_at",
 ];
 
-const ACCESS_COLUMNS: [&str; 15] = [
+const ACCESS_COLUMNS: [&str; 16] = [
     "id",
     "client_id",
     "user_type",
@@ -74,6 +74,7 @@ const ACCESS_COLUMNS: [&str; 15] = [
     "hash_key_id",
     "scopes",
     "claims",
+    "resource",
     "family_id",
     "last_used_at",
     "revoked_at",
@@ -81,7 +82,7 @@ const ACCESS_COLUMNS: [&str; 15] = [
     "created_at",
 ];
 
-const REFRESH_COLUMNS: [&str; 15] = [
+const REFRESH_COLUMNS: [&str; 16] = [
     "id",
     "access_token_id",
     "client_id",
@@ -92,6 +93,7 @@ const REFRESH_COLUMNS: [&str; 15] = [
     "hash_key_id",
     "scopes",
     "claims",
+    "resource",
     "family_id",
     "replaced_by_id",
     "revoked_at",
@@ -99,7 +101,7 @@ const REFRESH_COLUMNS: [&str; 15] = [
     "created_at",
 ];
 
-const CODE_COLUMNS: [&str; 14] = [
+const CODE_COLUMNS: [&str; 15] = [
     "id",
     "client_id",
     "user_type",
@@ -111,6 +113,7 @@ const CODE_COLUMNS: [&str; 14] = [
     "claims",
     "code_challenge",
     "code_challenge_method",
+    "resource",
     "family_id",
     "revoked_at",
     "expires_at",
@@ -630,6 +633,7 @@ fn access_from(row: &Row) -> SpJwtResult<OAuthAccessRecord> {
         hash_key_id: get(row, "hash_key_id")?,
         scopes: json_strings(row, "scopes")?,
         claims: json_map(row, "claims")?,
+        resource: get(row, "resource")?,
         family_id: get::<Option<Uuid>>(row, "family_id")?,
         last_used_at: read_ts(row, "last_used_at")?,
         revoked_at: read_ts(row, "revoked_at")?,
@@ -650,6 +654,7 @@ fn refresh_from(row: &Row) -> SpJwtResult<OAuthRefreshRecord> {
         hash_key_id: get(row, "hash_key_id")?,
         scopes: json_strings(row, "scopes")?,
         claims: json_map(row, "claims")?,
+        resource: get(row, "resource")?,
         family_id: get::<Option<Uuid>>(row, "family_id")?,
         replaced_by_id: get::<Option<Uuid>>(row, "replaced_by_id")?,
         revoked_at: read_ts(row, "revoked_at")?,
@@ -671,6 +676,7 @@ fn code_from(row: &Row) -> SpJwtResult<OAuthCodeRecord> {
         claims: json_map(row, "claims")?,
         code_challenge: get(row, "code_challenge")?,
         code_challenge_method: get(row, "code_challenge_method")?,
+        resource: get(row, "resource")?,
         family_id: get::<Option<Uuid>>(row, "family_id")?,
         revoked_at: read_ts(row, "revoked_at")?,
         expires_at: expires(row)?,
@@ -747,6 +753,7 @@ fn bind_access<'q>(q: Query<'q>, r: &OAuthAccessRecord) -> SpJwtResult<Query<'q>
         .bind(r.hash_key_id.as_deref())
         .bind(Value::json(&r.scopes))
         .bind(Value::json(&r.claims))
+        .bind(r.resource.as_deref())
         .bind(r.family_id)
         .bind(opt_ts(r.last_used_at)?)
         .bind(opt_ts(r.revoked_at)?)
@@ -766,6 +773,7 @@ fn bind_refresh<'q>(q: Query<'q>, r: &OAuthRefreshRecord) -> SpJwtResult<Query<'
         .bind(r.hash_key_id.as_deref())
         .bind(Value::json(&r.scopes))
         .bind(Value::json(&r.claims))
+        .bind(r.resource.as_deref())
         .bind(r.family_id)
         .bind(r.replaced_by_id)
         .bind(opt_ts(r.revoked_at)?)
@@ -786,6 +794,7 @@ fn bind_code<'q>(q: Query<'q>, r: &OAuthCodeRecord) -> SpJwtResult<Query<'q>> {
         .bind(Value::json(&r.claims))
         .bind(r.code_challenge.as_deref())
         .bind(r.code_challenge_method.as_deref())
+        .bind(r.resource.as_deref())
         .bind(r.family_id)
         .bind(opt_ts(r.revoked_at)?)
         .bind(ts(r.expires_at)?))

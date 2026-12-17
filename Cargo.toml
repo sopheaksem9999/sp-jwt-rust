@@ -1,6 +1,6 @@
 [package]
 name = "sp-jwt-rust"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2024"
 rust-version = "1.99"
 license = "MIT"
@@ -347,6 +347,10 @@ required-features = ["oauth-server"]
 [[test]]
 name = "contract_harness_oauth"
 required-features = ["testing", "oauth-server"]
+
+[[test]]
+name = "oauth_21_mcp"
+required-features = ["oauth-server"]
 
 # SPAPI-48a (external identities, hooks, token test helper).
 [[test]]

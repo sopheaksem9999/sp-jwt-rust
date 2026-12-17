@@ -62,6 +62,7 @@ pub(crate) struct IssueSpec<'a> {
     pub grant_type: &'a str,
     pub scopes: Vec<String>,
     pub claims: Map<String, Value>,
+    pub resource: Option<String>,
     pub family_id: Option<Uuid>,
     /// The access token never outlives this (token exchange).
     pub not_after: Option<i64>,
@@ -249,6 +250,38 @@ impl OAuthServerService {
             .saturating_mul(86_400)
     }
 
+    /// Validates an RFC 8707 `resource` indicator against syntax and `allowed_resources` /
+    /// `require_resource` policy.
+    pub(crate) fn validate_resource(
+        &self,
+        resource: Option<&str>,
+    ) -> Result<Option<String>, OAuthError> {
+        match resource {
+            None => {
+                if self.cfg.require_resource {
+                    Err(OAuthError::InvalidTarget)
+                } else {
+                    Ok(None)
+                }
+            }
+            Some(res) => {
+                if !super::valid_resource_uri(res) {
+                    return Err(OAuthError::InvalidTarget);
+                }
+                if !self.cfg.allowed_resources.is_empty()
+                    && !self
+                        .cfg
+                        .allowed_resources
+                        .iter()
+                        .any(|allowed| allowed == res)
+                {
+                    return Err(OAuthError::InvalidTarget);
+                }
+                Ok(Some(res.to_owned()))
+            }
+        }
+    }
+
     /// The access (and optionally refresh) rows and plaintexts. Nothing is stored.
     pub(crate) fn build_tokens(&self, spec: &IssueSpec<'_>, with_refresh: bool) -> Minted {
         let now = self.clock.now_unix();
@@ -269,6 +302,7 @@ impl OAuthServerService {
             hash_key_id: Some(hashed.hash_key_id),
             scopes: spec.scopes.clone(),
             claims: spec.claims.clone(),
+            resource: spec.resource.clone(),
             family_id: spec.family_id,
             last_used_at: None,
             revoked_at: None,
@@ -289,6 +323,7 @@ impl OAuthServerService {
                 hash_key_id: Some(hashed.hash_key_id),
                 scopes: spec.scopes.clone(),
                 claims: spec.claims.clone(),
+                resource: spec.resource.clone(),
                 family_id: spec.family_id,
                 replaced_by_id: None,
                 revoked_at: None,
@@ -441,6 +476,7 @@ impl OAuthServerService {
             claims: row.claims,
             token_id: row.id,
             expires_at: row.expires_at,
+            resource: row.resource,
         })
     }
 

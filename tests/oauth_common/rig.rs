@@ -241,6 +241,7 @@ impl Rig {
             hash_key_id: Some(hashed.hash_key_id),
             scopes: scopes.iter().map(|s| (*s).to_owned()).collect(),
             claims: super::claims(&[("tenant", serde_json::json!(7))]),
+            resource: None,
             family_id: None,
             last_used_at: None,
             revoked_at: None,

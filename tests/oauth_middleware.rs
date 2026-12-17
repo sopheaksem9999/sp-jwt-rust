@@ -249,6 +249,7 @@ fn principal_of(client: Uuid) -> OAuthPrincipal {
         claims: serde_json::Map::new(),
         token_id: Uuid::new_v4(),
         expires_at: 0,
+        resource: None,
     }
 }
 

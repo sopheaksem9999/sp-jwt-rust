@@ -547,6 +547,7 @@ impl OAuthServerService {
                     grant_type: GRANT_DEVICE_CODE,
                     scopes,
                     claims: serde_json::Map::new(),
+                    resource: None,
                     family_id: Some(Uuid::new_v4()),
                     not_after: None,
                 })

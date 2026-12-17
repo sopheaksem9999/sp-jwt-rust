@@ -998,6 +998,7 @@ async fn a_store_failure_while_issuing_is_a_server_error() {
             hash_key_id: Some(hashed.hash_key_id),
             scopes: vec!["orders:read".into()],
             claims: serde_json::Map::new(),
+            resource: None,
             family_id: None,
             last_used_at: None,
             revoked_at: None,
