@@ -76,6 +76,26 @@ impl OAuthServerService {
                 OAuthScopeRepository::validate_for_client(&client, &requested)?
             }
         };
+        let req_resource = req.get("resource");
+        let resource = match (row.resource.as_deref(), req_resource) {
+            (Some(bound_res), Some(req_res)) => {
+                let validated = self
+                    .validate_resource(Some(req_res))?
+                    .ok_or(OAuthError::InvalidTarget)?;
+                if validated != bound_res {
+                    return Err(OAuthError::InvalidTarget);
+                }
+                Some(validated)
+            }
+            (Some(bound_res), None) => self.validate_resource(Some(bound_res))?,
+            (None, Some(req_res)) => self.validate_resource(Some(req_res))?,
+            (None, None) => {
+                if self.cfg.require_resource {
+                    return Err(OAuthError::InvalidTarget);
+                }
+                None
+            }
+        };
         let family = row.family_id.unwrap_or_else(Uuid::new_v4);
         let spec = IssueSpec {
             client: &client,
@@ -83,6 +103,7 @@ impl OAuthServerService {
             grant_type: GRANT_REFRESH_TOKEN,
             scopes,
             claims: row.claims.clone(),
+            resource,
             family_id: Some(family),
             not_after: None,
         };

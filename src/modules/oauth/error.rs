@@ -19,6 +19,8 @@ pub enum OAuthError {
     ServerError,
     /// RFC 6749 4.1.2.1, only on the authorization request.
     UnsupportedResponseType,
+    /// RFC 8707: invalid or unallowed `resource` indicator.
+    InvalidTarget,
 }
 
 impl OAuthError {
@@ -36,6 +38,7 @@ impl OAuthError {
             Self::ExpiredToken => "expired_token",
             Self::ServerError => "server_error",
             Self::UnsupportedResponseType => "unsupported_response_type",
+            Self::InvalidTarget => "invalid_target",
         }
     }
 
@@ -64,6 +67,7 @@ impl OAuthError {
             Self::ExpiredToken => "The device code has expired.",
             Self::ServerError => "The server could not process the request.",
             Self::UnsupportedResponseType => "The response type is not supported.",
+            Self::InvalidTarget => "The requested resource is invalid or not allowed.",
         }
     }
 

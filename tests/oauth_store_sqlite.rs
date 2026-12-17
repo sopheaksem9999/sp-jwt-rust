@@ -227,6 +227,7 @@ const TABLES: [(&str, &[&str]); 6] = [
             "created_at",
             "updated_at",
             "family_id",
+            "resource",
         ],
     ),
     (
@@ -248,6 +249,7 @@ const TABLES: [(&str, &[&str]); 6] = [
             "created_at",
             "updated_at",
             "family_id",
+            "resource",
         ],
     ),
     (
@@ -269,6 +271,7 @@ const TABLES: [(&str, &[&str]); 6] = [
             "updated_at",
             "family_id",
             "replaced_by_id",
+            "resource",
         ],
     ),
     (

@@ -122,6 +122,31 @@ pub(crate) fn valid_redirect_uri(uri: &str) -> bool {
         && !uri.contains('#')
 }
 
+/// Canonical `https` or `http` URI without fragment, userinfo, backslash, whitespace, or control
+/// chars, at most 2048 bytes (RFC 8707 Section 2).
+pub(crate) fn valid_resource_uri(uri: &str) -> bool {
+    if uri.is_empty()
+        || uri.len() > MAX_REDIRECT_URI_BYTES
+        || uri.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
+        return false;
+    }
+    let Some((_, rest)) = uri.split_once("://") else {
+        return false;
+    };
+    if uri.contains('\\') || uri.contains('#') || rest.starts_with(['/', '?']) {
+        return false;
+    }
+    let Ok(url) = Url::parse(uri) else {
+        return false;
+    };
+    matches!(url.scheme(), "https" | "http")
+        && url.host_str().is_some()
+        && url.fragment().is_none()
+        && url.username().is_empty()
+        && url.password().is_none()
+}
+
 fn preview(secret: &str) -> String {
     format!("{}...", &secret[..4.min(secret.len())])
 }
