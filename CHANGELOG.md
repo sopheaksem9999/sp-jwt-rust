@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## 0.1.2
+
+- SPAPI-173 (OAuth 2.1 Authorization Server for MCP):
+  - RFC 8414 Authorization Server Metadata (`GET /.well-known/oauth-authorization-server` and `GET /.well-known/openid-configuration` alias when `oauth_server.enabled` is true), with configurable `SP_JWT_OAUTH_AUTHORIZATION_ENDPOINT`.
+  - RFC 7591 Dynamic Client Registration (`POST /{prefix}/register`, opt-in via `SP_JWT_OAUTH_DCR_ENABLED`, default `false`) creating public PKCE clients (`token_endpoint_auth_method: "none"`, `confidential: false`), enforcing `valid_redirect_uri` (no wildcards/fragments/userinfo), optional `SP_JWT_OAUTH_DCR_ALLOWED_REDIRECT_HOSTS`, per-IP rate limiting (`429`), and `SP_JWT_OAUTH_DCR_ALLOWED_SCOPES` cap.
+  - RFC 8707 Resource Indicators: added `resource: Option<String>` across `AuthorizeParams`, `OAuthAuthorizationRequest`, `OAuthCodeRecord`, `OAuthAccessRecord`, `OAuthRefreshRecord`, `OAuthPrincipal`, memory & SQL stores, and idempotent migration `2026_12_17_000053_add_sp_oauth_resource_columns`; validated against `SP_JWT_OAUTH_ALLOWED_RESOURCES` / `SP_JWT_OAUTH_REQUIRE_RESOURCE` (`invalid_target`), exact-matched on code exchange, and preserved on refresh.
+
 ## 0.1.1
 
 - SPAPI-164: console parity with PHP. `install`, `jwks`, `keys`, `mcp`, `prune`, `prune-devices`, `setup` and `validate` also answer to `sp-jwt-auth:<name>` (clap aliases; the boot check lets the bootstrap aliases run on an unconfigured host). New PHP flags accepted: `validate --fix` (no-op), `keys --no-write-env`, `setup --skip-migrations` and `--skip-auth-guard`. `agent`/`boost` unchanged (Laravel Boost is PHP-only). Parity table in `docs/differences-from-php.md`.

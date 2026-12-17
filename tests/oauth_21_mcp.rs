@@ -155,7 +155,7 @@ async fn dcr_creates_public_pkce_client_and_validates_redirects_and_scopes(_app:
         )
         .await;
     res.assert_status(201);
-    assert_eq!(res.header("cache-control").as_deref(), Some("no-store"));
+    assert_eq!(res.header("cache-control"), Some("no-store"));
     let body: Value = res.json();
     assert_eq!(body["client_name"], "Cursor MCP");
     assert_eq!(body["token_endpoint_auth_method"], "none");
