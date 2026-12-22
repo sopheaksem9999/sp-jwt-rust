@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.1.3
+
 - SPAPI-179: new opt-in `SP_JWT_OAUTH_ACCEPT_UNLISTED_SCOPES` (default `false`). On a server with no scope list, a client with no allowed scopes can send `scope=` on authorize and refresh; the scopes are ignored, not granted, instead of failing with `invalid_scope`. `SpOauthServerConfig` gains the field `accept_unlisted_scopes`.
 
 ## 0.1.2
