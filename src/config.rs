@@ -681,6 +681,10 @@ pub struct SpOauthServerConfig {
     pub device: SpOauthDeviceConfig,
     #[env(with = read_oauth_scopes)]
     pub scopes: Vec<String>,
+    /// With no server `scopes`, ignore (never grant) the scopes a client that has none asks
+    /// for on `/authorize` and refresh, instead of answering `invalid_scope`.
+    #[env("SP_JWT_OAUTH_ACCEPT_UNLISTED_SCOPES", default = false)]
+    pub accept_unlisted_scopes: bool,
     /// Host consent URL for RFC 8414 metadata (`authorization_endpoint`).
     #[env("SP_JWT_OAUTH_AUTHORIZATION_ENDPOINT")]
     pub authorization_endpoint: Option<String>,

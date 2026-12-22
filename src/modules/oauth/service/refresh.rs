@@ -70,10 +70,13 @@ impl OAuthServerService {
             None => row.scopes.clone(),
             Some(requested) => {
                 let requested = OAuthScopeRepository::parse(Some(requested))?;
-                if !requested.iter().all(|s| row.scopes.contains(s)) {
+                if row.scopes.is_empty() && self.ignores_scopes(&client) {
+                    Vec::new()
+                } else if !requested.iter().all(|s| row.scopes.contains(s)) {
                     return Err(OAuthError::InvalidScope);
+                } else {
+                    OAuthScopeRepository::validate_for_client(&client, &requested)?
                 }
-                OAuthScopeRepository::validate_for_client(&client, &requested)?
             }
         };
         let req_resource = req.get("resource");

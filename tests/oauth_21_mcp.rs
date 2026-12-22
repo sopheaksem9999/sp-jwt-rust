@@ -502,3 +502,149 @@ async fn code_exchange_rejects_mismatched_resource_and_burns_code(_app: Applicat
     retry.assert_status(400);
     assert_eq!(retry.json()["error"], "invalid_grant");
 }
+
+// ---------------------------------------------------------------------------
+// SPAPI-179: unlisted scopes when the server publishes no scope list
+// ---------------------------------------------------------------------------
+
+const CB: &str = "http://localhost:9000/cb";
+const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+
+async fn register(app: &Application, scope: Option<&str>) -> String {
+    let mut body = json!({ "redirect_uris": [CB] });
+    if let Some(scope) = scope {
+        body["scope"] = json!(scope);
+    }
+    let reg = app
+        .post("/oauth/register")
+        .header("content-type", "application/json")
+        .body(body.to_string())
+        .await;
+    reg.assert_status(201);
+    reg.json()["client_id"].as_str().unwrap().to_owned()
+}
+
+fn authorize_params(client_id: &str, scope: &str) -> AuthorizeParams {
+    AuthorizeParams {
+        response_type: Some("code".into()),
+        client_id: Some(client_id.into()),
+        redirect_uri: Some(CB.into()),
+        scope: Some(scope.into()),
+        state: Some("st".into()),
+        code_challenge: Some(s256(VERIFIER)),
+        code_challenge_method: Some("S256".into()),
+        resource: None,
+    }
+}
+
+const DCR: [(&str, &str); 3] = [
+    ("SP_JWT_OAUTH_SERVER_ENABLED", "true"),
+    ("SP_JWT_OAUTH_DCR_ENABLED", "true"),
+    ("SP_JWT_OAUTH_PKCE_STRICT", "true"),
+];
+const LENIENT: (&str, &str) = ("SP_JWT_OAUTH_ACCEPT_UNLISTED_SCOPES", "true");
+
+#[laravel::test(app = base_app)]
+async fn unlisted_scopes_are_rejected_by_default(_app: Application) {
+    let app = build(&DCR);
+    let client_id = register(&app, None).await;
+    let err = service(&app)
+        .await
+        .validate_authorization_request(&authorize_params(&client_id, "mcp:read"))
+        .await
+        .unwrap_err();
+    assert_eq!(err.error().code(), "invalid_scope");
+}
+
+#[laravel::test(app = base_app)]
+async fn accept_unlisted_scopes_drops_them_through_consent_exchange_and_refresh(_app: Application) {
+    let app = build(&[DCR[0], DCR[1], DCR[2], LENIENT]);
+    let client_id = register(&app, None).await;
+    let svc = service(&app).await;
+
+    let auth_req = svc
+        .validate_authorization_request(&authorize_params(&client_id, "mcp:read"))
+        .await
+        .unwrap();
+    assert!(auth_req.scopes.is_empty(), "nothing unlisted is granted");
+
+    // Consent can still only reduce what was granted.
+    let widened = OAuthConsentContext {
+        scopes: vec!["mcp:read".into()],
+        ..Default::default()
+    };
+    assert!(
+        svc.approve_authorization_request(&auth_req, &User, widened)
+            .await
+            .is_err()
+    );
+    let code = svc
+        .approve_authorization_request(&auth_req, &User, OAuthConsentContext::default())
+        .await
+        .unwrap();
+
+    let token = app
+        .post("/oauth/token")
+        .header("content-type", FORM)
+        .body(format!(
+            "grant_type=authorization_code&client_id={client_id}&code={}&redirect_uri=http%3A%2F%2Flocalhost%3A9000%2Fcb&code_verifier={VERIFIER}",
+            code.code.expose(),
+        ))
+        .await;
+    token.assert_status(200);
+    let refresh_token = token.json()["refresh_token"].as_str().unwrap().to_owned();
+
+    let refreshed = app
+        .post("/oauth/token")
+        .header("content-type", FORM)
+        .body(format!(
+            "grant_type=refresh_token&client_id={client_id}&refresh_token={refresh_token}&scope=mcp%3Aread"
+        ))
+        .await;
+    refreshed.assert_status(200);
+    let access = refreshed.json()["access_token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(
+        svc.validate_resource_token(&access)
+            .await
+            .unwrap()
+            .scopes
+            .is_empty()
+    );
+}
+
+#[laravel::test(app = base_app)]
+async fn accept_unlisted_scopes_stays_strict_when_a_scope_list_exists(_app: Application) {
+    // The client has its own list.
+    let app = build(&[DCR[0], DCR[1], DCR[2], LENIENT]);
+    let client_id = register(&app, Some("mcp:read")).await;
+    let svc = service(&app).await;
+    let err = svc
+        .validate_authorization_request(&authorize_params(&client_id, "admin:all"))
+        .await
+        .unwrap_err();
+    assert_eq!(err.error().code(), "invalid_scope");
+    let ok = svc
+        .validate_authorization_request(&authorize_params(&client_id, "mcp:read"))
+        .await
+        .unwrap();
+    assert_eq!(ok.scopes, vec!["mcp:read".to_owned()]);
+
+    // The server has a list.
+    let listed = build(&[
+        DCR[0],
+        DCR[1],
+        DCR[2],
+        LENIENT,
+        ("SP_JWT_OAUTH_SCOPES", "mcp:read"),
+    ]);
+    let client_id = register(&listed, None).await;
+    let err = service(&listed)
+        .await
+        .validate_authorization_request(&authorize_params(&client_id, "admin:all"))
+        .await
+        .unwrap_err();
+    assert_eq!(err.error().code(), "invalid_scope");
+}

@@ -36,3 +36,7 @@ Aliases: `sp-jwt-auth:<name>` works for install, jwks, keys, mcp, prune, prune-d
 Review your schema before pointing both implementations at the same database. The Rust token store uses UTC timestamps, and the Rust device tables use UUID keys. Run [validation](./console-commands) in the target app before switching traffic.
 
 For Laravel PHP, see the [PHP guide](/getting-started/overview).
+
+## Rust-only options
+
+- **`SP_JWT_OAUTH_ACCEPT_UNLISTED_SCOPES` (Rust only, off by default).** For RFC 7591 clients registered without a scope on a server with no scope list, requested scopes are ignored on authorize and refresh (RFC 6749 §3.3) instead of refused (SPAPI-179).

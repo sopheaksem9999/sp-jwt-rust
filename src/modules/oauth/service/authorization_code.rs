@@ -260,7 +260,13 @@ impl OAuthServerService {
             return Err(redirect(OAuthError::UnsupportedResponseType));
         }
         let scopes = OAuthScopeRepository::parse(p.scope.as_deref())
-            .and_then(|scopes| OAuthScopeRepository::validate_for_client(&client, &scopes))
+            .and_then(|scopes| {
+                if self.ignores_scopes(&client) {
+                    Ok(Vec::new())
+                } else {
+                    OAuthScopeRepository::validate_for_client(&client, &scopes)
+                }
+            })
             .map_err(&redirect)?;
         let (code_challenge, code_challenge_method) = check_challenge(
             &client,

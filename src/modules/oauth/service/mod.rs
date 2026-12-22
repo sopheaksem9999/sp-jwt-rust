@@ -178,6 +178,14 @@ impl OAuthServerService {
         }
     }
 
+    /// Whether requested scopes are dropped for `client` rather than refused: the option is on
+    /// and neither the server nor the client has a scope list.
+    pub(crate) fn ignores_scopes(&self, client: &OAuthClientRecord) -> bool {
+        self.cfg.accept_unlisted_scopes
+            && self.cfg.scopes.is_empty()
+            && client.allowed_scopes.is_empty()
+    }
+
     /// `POST /token`: dispatches on `grant_type` (missing is `invalid_request`, unknown or
     /// disabled is `unsupported_grant_type`, both before the client is looked at, as PHP does).
     pub async fn issue_token(
