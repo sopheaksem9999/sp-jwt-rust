@@ -123,9 +123,16 @@ fn build_metadata(cfg: &SpOauthServerConfig, base: &str) -> Value {
         json!([GRANT_AUTHORIZATION_CODE, GRANT_REFRESH_TOKEN]),
     );
     body.insert("code_challenge_methods_supported".into(), json!(["S256"]));
+    // Clients pick a registration method from this list, and DCR registers public clients only.
+    // Confidential clients created by the host still authenticate with their secret.
+    let auth_methods: &[&str] = if cfg.dcr_enabled {
+        &["none"]
+    } else {
+        &["none", "client_secret_post", "client_secret_basic"]
+    };
     body.insert(
         "token_endpoint_auth_methods_supported".into(),
-        json!(["none", "client_secret_post", "client_secret_basic"]),
+        json!(auth_methods),
     );
     body.insert("scopes_supported".into(), json!(cfg.scopes));
     Value::Object(body)

@@ -43,3 +43,7 @@ In `both` mode a nonempty body token takes precedence. Requests that use the ref
 | `SP_JWT_OAUTH_ACCEPT_UNLISTED_SCOPES` | `false` | When `SP_JWT_OAUTH_SCOPES` is empty and the client has no allowed scopes, `/authorize` and refresh ignore the requested `scope` instead of answering `invalid_scope`. |
 
 Ignored scopes are not granted: the tokens carry no scope, and the token response says so. A host that relies on a scope (for example `mcp:read`) must list it in `SP_JWT_OAUTH_SCOPES`. The consent screen must pass on the scopes of the validated request (`OAuthAuthorizationRequest::scopes`), not the raw query string. Device authorization, client credentials and token exchange stay strict.
+
+## OAuth: discovery with registration enabled
+
+With `SP_JWT_OAUTH_DCR_ENABLED=true`, discovery lists only `none` as a token endpoint auth method, because `/register` creates public PKCE clients only. Confidential clients you create yourself keep working with their secret, but clients that rely on discovery will not see those methods.

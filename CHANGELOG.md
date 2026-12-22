@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- SPAPI-180: with `SP_JWT_OAUTH_DCR_ENABLED=true`, authorization server metadata lists only `none` in `token_endpoint_auth_methods_supported`, matching what `/register` accepts (Claude picked `client_secret_post` from the list and failed to register). Host-created confidential clients still authenticate with their secret. Without DCR the list is unchanged.
+
 ## 0.1.3
 
 - SPAPI-179: new opt-in `SP_JWT_OAUTH_ACCEPT_UNLISTED_SCOPES` (default `false`). On a server with no scope list, a client with no allowed scopes can send `scope=` on authorize and refresh; the scopes are ignored, not granted, instead of failing with `invalid_scope`. `SpOauthServerConfig` gains the field `accept_unlisted_scopes`.

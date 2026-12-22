@@ -648,3 +648,18 @@ async fn accept_unlisted_scopes_stays_strict_when_a_scope_list_exists(_app: Appl
         .unwrap_err();
     assert_eq!(err.error().code(), "invalid_scope");
 }
+
+// ---------------------------------------------------------------------------
+// SPAPI-180: discovery must not offer methods that registration refuses
+// ---------------------------------------------------------------------------
+
+#[laravel::test(app = base_app)]
+async fn discovery_lists_only_none_when_dcr_is_enabled(_app: Application) {
+    let app = build(&DCR);
+    let res = app.get("/.well-known/oauth-authorization-server").await;
+    res.assert_status(200);
+    assert_eq!(
+        res.json()["token_endpoint_auth_methods_supported"],
+        json!(["none"])
+    );
+}
